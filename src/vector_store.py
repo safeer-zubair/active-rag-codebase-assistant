@@ -130,3 +130,44 @@ def add_chunks(collection, chunks: list[dict], embeddings):
         embeddings=embeddings.tolist(),
         metadatas=metadatas,
     )
+
+
+def search_collection(
+    collection,
+    query_embedding,
+    top_k: int = 10,
+    where: dict | None = None,
+) -> dict:
+    """
+    Retrieve the most similar repository chunks using vector similarity.
+    """
+
+    if top_k <= 0:
+        raise ValueError("top_k must be greater than zero.")
+
+    if collection.count() == 0:
+        return {
+            "ids": [[]],
+            "documents": [[]],
+            "metadatas": [[]],
+            "distances": [[]],
+        }
+
+    query_vector = query_embedding.tolist()
+
+    query_arguments = {
+        "query_embeddings": [query_vector],
+        "n_results": min(top_k, collection.count()),
+        "include": [
+            "documents",
+            "metadatas",
+            "distances",
+        ],
+    }
+
+    if where is not None:
+        query_arguments["where"] = where
+
+    results = collection.query(**query_arguments)
+
+    return results

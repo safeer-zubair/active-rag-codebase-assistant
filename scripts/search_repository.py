@@ -1,79 +1,104 @@
 from pathlib import Path
 
-from sentence_transformers import SentenceTransformer
-
-from src.vector_store import create_vector_store, search_collection
-
-
-MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+from src.embeddings import EmbeddingModel
+from src.vector_store import (
+    create_vector_store,
+    search_collection,
+    COLLECTION_NAME,
+)
 
 
 def main():
     project_root = Path(__file__).resolve().parents[1]
 
-    # 1. Load the same embedding model used during indexing
+    # 1. Load embedding model
     print("Loading embedding model...")
 
-    model = SentenceTransformer(MODEL_NAME)
+    embedding_model = EmbeddingModel()
 
-    # 2. Connect to the existing vector database
+    # 2. Connect to ChromaDB
     database_path = project_root / "data" / "chroma_db"
 
-    collection = create_vector_store(database_path)
+    collection = create_vector_store(
+        persist_directory=database_path,
+        collection_name=COLLECTION_NAME,
+    )
 
     print(f"Indexed chunks: {collection.count()}")
 
-    get_answer = True
+    if collection.count() == 0:
+        print("The vector database is empty. Index the repository first.")
+        return
 
-    while(get_answer):
-        # 3. Get a question from the user.
-        query = input("\nAsk a question about the repository: ")
+    # 3. Interactive search loop
+    while True:
+        query = input(
+            "\nAsk a question about the repository (or type 'exit'): "
+        ).strip()
 
-        if not query.strip():
-            print("Please enter a question.")
-            return
+        if query.lower() == "exit":
+            print("Exiting semantic search.")
+            break
 
-        if query == "exit":
-            print("Exiting the search.")
-            return
-        
-        # 4. Convert the question into an embedding
-        query_embedding = model.encode(
-            query,
-            convert_to_numpy=True,
-            normalize_embeddings=True,
-        )
+        if not query:
+            print("Please enter a valid question.")
+            continue
 
-        # 5. Retrieve the five most similar chunks
+        # 4. Generate query embedding
+        query_embedding = embedding_model.encode(
+            [query],
+            batch_size=1,
+        )[0]
+
+        # 5. Retrieve relevant chunks
         results = search_collection(
             collection=collection,
             query_embedding=query_embedding,
             top_k=10,
         )
 
-        # 6. Display the results
-        print("\nSearch results:")
+        retrieved_ids = results["ids"][0]
 
-        for index in range(len(results["ids"][0])):
+        if not retrieved_ids:
+            print("No results found.")
+            continue
+
+        # 6. Display retrieved evidence
+        print("\nSEMANTIC SEARCH RESULTS")
+        print("=" * 60)
+
+        for index, chunk_id in enumerate(retrieved_ids):
             metadata = results["metadatas"][0][index]
             document = results["documents"][0][index]
             distance = results["distances"][0][index]
 
             similarity = 1 - distance
 
+            symbol = (
+                metadata.get("qualified_name")
+                or metadata.get("symbol_name")
+                or metadata.get("section_title")
+                or metadata.get("chunk_type")
+                or "N/A"
+            )
+
             print("\n" + "=" * 60)
-
             print(f"Result: {index + 1}")
+            print(f"Chunk ID: {chunk_id}")
             print(f"Similarity: {similarity:.4f}")
-            print(f"File: {metadata['file_path']}")
+            print(f"File: {metadata.get('file_path', 'N/A')}")
+            print(f"Type: {metadata.get('file_type', 'N/A')}")
+            print(f"Chunk type: {metadata.get('chunk_type', 'N/A')}")
+            print(f"Symbol / Section: {symbol}")
+
             print(
-                f"Symbol: {metadata['qualified_name'] or metadata['symbol_name']}"
-            )
-            print(
-                f"Lines: {metadata['start_line']}-{metadata['end_line']}"
+                f"Lines: {metadata.get('start_line', '?')}-"
+                f"{metadata.get('end_line', '?')}"
             )
 
-            print("\nCode preview:")
+            print(f"Strategy: {metadata.get('chunk_strategy', 'N/A')}")
+
+            print("\nRetrieved content:")
             print(document[:1000])
 
         print("\nSearch completed.")
