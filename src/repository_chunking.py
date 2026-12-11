@@ -82,7 +82,10 @@ def chunk_repository_files(
             chunk["chunk_strategy"] = chunk_strategy
 
             # Keep a consistent chunk_type field.
-            chunk.setdefault("chunk_type", file_type)
+            chunk.setdefault(
+                "chunk_type",
+                chunk.get("symbol_type", file_type)
+            )
 
         all_chunks.extend(file_chunks)
 

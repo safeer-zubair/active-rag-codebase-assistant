@@ -1,95 +1,119 @@
 from pathlib import Path
 
-from sentence_transformers import SentenceTransformer
+from src.ingest import load_repository_files
+from src.repository_chunking import chunk_repository_files
+from src.embeddings import EmbeddingModel
+from src.vector_store import (
+    COLLECTION_NAME,
+    create_vector_store,
+    prepare_chunk_document,
+    add_chunks,
+)
 
-from src.ingest import load_python_files
-from src.ast_chunking import create_ast_chunks
-from src.vector_store import create_vector_store, add_chunks
+
+# Project paths
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+REPOSITORY_PATH = PROJECT_ROOT / "data" / "requests"
+VECTOR_DB_PATH = PROJECT_ROOT / "data" / "chroma_db"
+
+# Processing configuration
+INDEX_BATCH_SIZE = 64
+EMBEDDING_BATCH_SIZE = 32
 
 
-MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+def index_repository():
+    print("=" * 60)
+    print("ACTIVE RAG - REPOSITORY INDEXING")
+    print("=" * 60)
 
+    # 1. Load repository files
+    print("\n[1/5] Loading repository files...")
 
-def main():
-    project_root = Path(__file__).resolve().parents[1]
+    loaded_files = load_repository_files(REPOSITORY_PATH)
 
-    # 1. Locate the source repository
-    repo_path = project_root / "data" / "requests"
+    if not loaded_files:
+        raise ValueError("No supported repository files were found.")
 
-    # 2. Load Python files
-    print("Loading Python files...")
+    print(f"Loaded files: {len(loaded_files)}")
 
-    loaded_files = load_python_files(repo_path)
+    # 2. Generate chunks
+    print("\n[2/5] Chunking repository...")
 
-    print(f"Files loaded: {len(loaded_files)}")
+    chunks = chunk_repository_files(loaded_files)
 
-    # 3. Convert source files into AST chunks
-    print("\nCreating AST chunks...")
+    if not chunks:
+        raise ValueError("No chunks were generated.")
 
-    all_chunks = []
+    print(f"Total chunks: {len(chunks)}")
 
-    for file_data in loaded_files:
-        file_chunks = create_ast_chunks(file_data)
-        all_chunks.extend(file_chunks)
+    # 3. Initialize embedding model
+    print("\n[3/5] Initializing embedding model...")
 
-    print(f"AST chunks created: {len(all_chunks)}")
+    embedding_model = EmbeddingModel()
 
-    if not all_chunks:
-        print("No chunks found. Nothing to index.")
-        return
+    print(f"Model: {embedding_model.model_name}")
+    print(f"Embedding dimension: {embedding_model.embedding_dimension}")
 
-    # 4. Load the embedding model
-    print("\nLoading embedding model...")
+    # 4. Initialize vector store
+    print("\n[4/5] Connecting to ChromaDB...")
 
-    model = SentenceTransformer(MODEL_NAME)
+    collection = create_vector_store(
+        persist_directory=VECTOR_DB_PATH,
+        collection_name=COLLECTION_NAME,
+    )
 
-    # 5. Prepare documents for embedding
-    documents = [
-        (
-            chunk.get("qualified_name")
-            or chunk.get("symbol_name")
-            or "__module__"
+    print(f"Collection: {COLLECTION_NAME}")
+
+    # 5. Generate embeddings and store in batches
+    print("\n[5/5] Generating embeddings and storing chunks...")
+
+    total_chunks = len(chunks)
+
+    for start in range(0, total_chunks, INDEX_BATCH_SIZE):
+        batch_chunks = chunks[start:start + INDEX_BATCH_SIZE]
+
+        # Prepare the exact text that will be embedded
+        documents = [
+            prepare_chunk_document(chunk)
+            for chunk in batch_chunks
+        ]
+
+        # Generate embeddings
+        embeddings = embedding_model.encode(
+            documents,
+            batch_size=EMBEDDING_BATCH_SIZE,
         )
-        + "\n"
-        + chunk["content"]
-        for chunk in all_chunks
-    ]
 
-    # 6. Generate embeddings
-    print("\nGenerating embeddings...")
+        # Store chunks, embeddings and metadata
+        add_chunks(
+            collection=collection,
+            chunks=batch_chunks,
+            embeddings=embeddings,
+        )
 
-    embeddings = model.encode(
-        documents,
-        batch_size=32,
-        show_progress_bar=True,
-        convert_to_numpy=True,
-        normalize_embeddings=True,
-    )
+        processed = min(start + len(batch_chunks), total_chunks)
 
-    print("Embedding shape:", embeddings.shape)
+        print(
+            f"Indexed {processed}/{total_chunks} chunks"
+        )
 
-    # 7. Connect to persistent ChromaDB
-    print("\nConnecting to ChromaDB...")
+    # Final verification
+    print("\n" + "=" * 60)
+    print("INDEXING COMPLETED")
+    print("=" * 60)
 
-    database_path = project_root / "data" / "chroma_db"
+    print(f"Expected chunks: {total_chunks}")
+    print(f"Stored chunks:   {collection.count()}")
+    print(f"Vector database: {VECTOR_DB_PATH}")
 
-    collection = create_vector_store(database_path)
-
-    # 8. Store chunks, embeddings and metadata
-    print("\nIndexing chunks...")
-
-    add_chunks(
-        collection=collection,
-        chunks=all_chunks,
-        embeddings=embeddings,
-    )
-
-    # 9. Verify indexing
-    print("\nIndexing completed!")
-
-    print("Collection:", collection.name)
-    print("Total stored records:", collection.count())
+    if collection.count() != total_chunks:
+        print(
+            "\nWARNING: Stored count differs from the number "
+            "of chunks generated. Check whether the collection "
+            "already contained records."
+        )
 
 
 if __name__ == "__main__":
-    main()
+    index_repository()
