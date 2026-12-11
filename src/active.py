@@ -1,3 +1,5 @@
+print("ACTIVE MODULE LOADED FROM:", __file__, flush=True)
+
 from pathlib import Path
 
 from sentence_transformers import SentenceTransformer
@@ -49,6 +51,24 @@ def load_retrieval_resources(project_root: Path):
         "bm25_index": bm25_index,
     }
 
+# Diagnostic function
+def print_ranking(title, results):
+    print(f"\n===== {title} =====")
+
+    if not results:
+        print("No results found.")
+        return
+
+    for rank, item in enumerate(results, start=1):
+        metadata = item["metadata"]
+
+        print(
+            f"Rank: {rank} | "
+            f"File: {metadata.get('file_path')} | "
+            f"Symbol: {metadata.get('symbol_name')} | "
+            f"Type: {metadata.get('chunk_type')} | "
+            f"Score: {item.get('rrf_score', item.get('score', item.get('vector_similarity')))}"
+        )
 
 def retrieve_hybrid(
     query: str,
@@ -61,6 +81,8 @@ def retrieve_hybrid(
     Retrieve code using vector search, BM25 and
     exact-symbol matching, then combine the rankings
     """
+
+    print(">>> ENTERED retrieve_hybrid()", flush=True)
     # Diagnostic code
     # print("\nDEBUG: Inside retrieve_hybrid")
     # print("Model type:", type(model))
@@ -108,11 +130,38 @@ def retrieve_hybrid(
     )
 
     # 5. Find exact qualified identifiers
-    exact_results = search_exact_symbol(
-        index=bm25_index,
-        query=query,
-        top_k=top_k,
-    )
+    exact_results = []
+
+    # Diagnostic code
+    from collections import Counter
+
+    def inspect_duplicates(name, results):
+        chunk_ids = [item["chunk_id"] for item in results]
+        counts = Counter(chunk_ids)
+
+        duplicates = {
+            chunk_id: count
+            for chunk_id, count in counts.items()
+            if count > 1
+        }
+
+        print(f"\n{name}")
+        print("Total results:", len(chunk_ids))
+        print("Unique chunks:", len(set(chunk_ids)))
+        print("Duplicates:", duplicates)
+
+
+    inspect_duplicates("VECTOR", vector_results)
+    inspect_duplicates("BM25", bm25_results)
+
+    # Diagnostic code
+    for result in vector_results:
+        if result["metadata"].get("symbol_name") == "send":
+            print("VECTOR SEND:", result["chunk_id"])
+
+    for result in bm25_results:
+        if result["metadata"].get("symbol_name") == "send":
+            print("BM25 SEND:", result["chunk_id"])
 
     # 6. Combine all three rankings
     fused_results = reciprocal_rank_fusion(
@@ -123,6 +172,16 @@ def retrieve_hybrid(
         bm25_weight=1.0,
         exact_weight=3.0,
     )
+    
+    # TEMPORARY RETRIEVAL DIAGNOSTICS
+    print("\n" + "=" * 60)
+    print("SEARCH QUERY:", query)
+    print("=" * 60)
+
+    print_ranking("VECTOR RESULTS", vector_results)
+    print_ranking("BM25 RESULTS", bm25_results)
+    print_ranking("EXACT SYMBOL RESULTS", exact_results)
+    print_ranking("FUSED RESULTS", fused_results)
 
     return fused_results[:top_k]
 
@@ -154,6 +213,7 @@ def active_retrieve(
     bm25_index = resources["bm25_index"]
 
     current_query = original_query
+    seen_queries = {original_query.strip().lower()}
 
     # Keep evidence from every attempt.
     collected_evidence = {}
@@ -220,11 +280,12 @@ def active_retrieve(
 
         # I. Refine the search query
         refined_query = final_assessment["refined_query"].strip()
+        normalized_query = refined_query.lower()
 
-        # Prevent repeated searches with the same query
-        if refined_query.casefold() == current_query.casefold():
+        if normalized_query in seen_queries:
             break
 
+        seen_queries.add(normalized_query)
         current_query = refined_query
 
     return {

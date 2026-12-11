@@ -70,7 +70,8 @@ def generate_structured_response(
             },
         ],
         temperature=0.1,
-        max_completion_tokens=1000,
+        max_completion_tokens=3000,
+        reasoning_effort="low",
         response_format={
             "type": "json_schema",
             "json_schema": {

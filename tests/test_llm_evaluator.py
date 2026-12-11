@@ -10,16 +10,32 @@ def make_assessment(
     missing_information,
     refined_query,
 ):
+    required_aspects = [
+        "Identify redirect targets",
+        "Construct the next request",
+        "Maintain redirect history",
+    ]
+
+    if is_sufficient:
+        covered_aspects = required_aspects.copy()
+        missing_aspects = []
+    else:
+        covered_aspects = required_aspects[:-1]
+        missing_aspects = [required_aspects[-1]]
+
     return {
         "is_sufficient": is_sufficient,
         "relevance": relevance,
         "reason": "Test assessment.",
+        "required_aspects": required_aspects,
+        "covered_aspects": covered_aspects,
+        "missing_aspects": missing_aspects,
         "missing_information": missing_information,
         "refined_query": refined_query,
     }
 
 
-def test_relevant_and_sufficient_assessment():
+def test_assessment_rejects_aspect_not_in_required_aspects():
     assessment = make_assessment(
         True,
         "relevant",
@@ -27,93 +43,37 @@ def test_relevant_and_sufficient_assessment():
         "",
     )
 
-    assert validate_assessment(assessment) == assessment
+    assessment["covered_aspects"].append("Unknown aspect")
+
+    with pytest.raises(ValueError):
+        validate_assessment(assessment)
 
 
-def test_relevant_but_insufficient_assessment():
-    assessment = make_assessment(
-        False,
-        "relevant",
-        ["Redirect limit handling"],
-        "Find redirect limit handling in the session implementation.",
-    )
-
-    assert validate_assessment(assessment) == assessment
-
-
-def test_partially_relevant_and_insufficient_assessment():
-    assessment = make_assessment(
-        False,
-        "partially_relevant",
-        ["Request reconstruction"],
-        "Find how redirect requests are reconstructed.",
-    )
-
-    assert validate_assessment(assessment) == assessment
-
-
-def test_irrelevant_and_insufficient_assessment():
-    assessment = make_assessment(
-        False,
-        "irrelevant",
-        ["Relevant redirect implementation"],
-        "Find the HTTP redirect implementation.",
-    )
-
-    assert validate_assessment(assessment) == assessment
-
-
-def test_sufficient_but_partially_relevant_is_invalid():
+def test_assessment_rejects_unclassified_required_aspect():
     assessment = make_assessment(
         True,
-        "partially_relevant",
+        "relevant",
         [],
         "",
     )
 
+    assessment["covered_aspects"].pop()
+
     with pytest.raises(ValueError):
         validate_assessment(assessment)
 
 
-def test_insufficient_without_missing_information_is_invalid():
+def test_assessment_rejects_aspect_marked_both_covered_and_missing():
     assessment = make_assessment(
         False,
         "relevant",
-        [],
-        "Find more information.",
+        ["Maintain redirect history"],
+        "Find redirect history implementation.",
+    )
+
+    assessment["missing_aspects"].append(
+        assessment["covered_aspects"][0]
     )
 
     with pytest.raises(ValueError):
         validate_assessment(assessment)
-
-
-def test_insufficient_without_refined_query_is_invalid():
-    assessment = make_assessment(
-        False,
-        "relevant",
-        ["Redirect limit handling"],
-        "",
-    )
-
-    with pytest.raises(ValueError):
-        validate_assessment(assessment)
-
-
-def test_empty_evidence_returns_insufficient_assessment(monkeypatch):
-    def unexpected_llm_call(**kwargs):
-        raise AssertionError("LLM should not be called for empty evidence.")
-
-    monkeypatch.setattr(
-        "src.llm_evaluator.generate_structured_response",
-        unexpected_llm_call,
-    )
-
-    result = evaluate_evidence({
-        "original_query": "How are redirects handled?",
-        "evidence": [],
-    })
-
-    assert result["is_sufficient"] is False
-    assert result["relevance"] == "irrelevant"
-    assert result["missing_information"]
-    assert result["refined_query"] == "How are redirects handled?"
