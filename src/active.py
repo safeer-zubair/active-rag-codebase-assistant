@@ -61,6 +61,10 @@ def retrieve_hybrid(
     Retrieve code using vector search, BM25 and
     exact-symbol matching, then combine the rankings
     """
+    # Diagnostic code
+    # print("\nDEBUG: Inside retrieve_hybrid")
+    # print("Model type:", type(model))
+    # print("Model value:", repr(model))
 
     if not query.strip():
         raise ValueError("The search query cannot be empty.")
@@ -70,7 +74,7 @@ def retrieve_hybrid(
 
     # 1. Convert the query into an embedding
     query_embedding = model.encode(
-        query,
+        [query],
         convert_to_numpy=True,
         normalize_embeddings=True,
     )

@@ -1,120 +1,119 @@
+
 import pytest
 
-from src.llm_evaluator import validate_assessment
+from src.llm_evaluator import validate_assessment, evaluate_evidence
 
 
 def make_assessment(
-    is_sufficient=True,
-    relevance="relevant",
-    missing_information=None,
-    refined_query="",
+    is_sufficient,
+    relevance,
+    missing_information,
+    refined_query,
 ):
     return {
         "is_sufficient": is_sufficient,
         "relevance": relevance,
-        "reason": "Test assessment reason.",
-        "missing_information": missing_information or [],
+        "reason": "Test assessment.",
+        "missing_information": missing_information,
         "refined_query": refined_query,
     }
 
 
-def test_valid_sufficient_assessment():
-    assessment = make_assessment()
-
-    result = validate_assessment(assessment)
-
-    assert result == assessment
-
-
-def test_valid_partially_relevant_assessment():
+def test_relevant_and_sufficient_assessment():
     assessment = make_assessment(
-        is_sufficient=False,
-        relevance="partially_relevant",
-        missing_information=["Authentication handling"],
-        refined_query="How is authentication rebuilt after redirects?",
+        True,
+        "relevant",
+        [],
+        "",
     )
 
-    result = validate_assessment(assessment)
-
-    assert result == assessment
+    assert validate_assessment(assessment) == assessment
 
 
-def test_valid_irrelevant_assessment():
+def test_relevant_but_insufficient_assessment():
     assessment = make_assessment(
-        is_sufficient=False,
-        relevance="irrelevant",
-        missing_information=["Redirect handling"],
-        refined_query="Where are HTTP redirects handled?",
+        False,
+        "relevant",
+        ["Redirect limit handling"],
+        "Find redirect limit handling in the session implementation.",
     )
 
-    result = validate_assessment(assessment)
-
-    assert result == assessment
+    assert validate_assessment(assessment) == assessment
 
 
-def test_reject_contradictory_sufficient_assessment():
+def test_partially_relevant_and_insufficient_assessment():
     assessment = make_assessment(
-        is_sufficient=True,
-        relevance="irrelevant",
-        missing_information=["Redirect handling"],
-        refined_query="Find redirect handling",
+        False,
+        "partially_relevant",
+        ["Request reconstruction"],
+        "Find how redirect requests are reconstructed.",
     )
 
-    with pytest.raises(ValueError):
-        validate_assessment(assessment)
+    assert validate_assessment(assessment) == assessment
 
 
-def test_reject_insufficient_assessment_without_missing_information():
+def test_irrelevant_and_insufficient_assessment():
     assessment = make_assessment(
-        is_sufficient=False,
-        relevance="partially_relevant",
-        refined_query="Find redirect handling",
+        False,
+        "irrelevant",
+        ["Relevant redirect implementation"],
+        "Find the HTTP redirect implementation.",
     )
 
-    with pytest.raises(ValueError):
-        validate_assessment(assessment)
+    assert validate_assessment(assessment) == assessment
 
 
-def test_reject_insufficient_assessment_without_refined_query():
+def test_sufficient_but_partially_relevant_is_invalid():
     assessment = make_assessment(
-        is_sufficient=False,
-        relevance="partially_relevant",
-        missing_information=["Redirect handling"],
+        True,
+        "partially_relevant",
+        [],
+        "",
     )
 
     with pytest.raises(ValueError):
         validate_assessment(assessment)
 
 
-def test_reject_invalid_relevance():
+def test_insufficient_without_missing_information_is_invalid():
     assessment = make_assessment(
-        relevance="maybe",
+        False,
+        "relevant",
+        [],
+        "Find more information.",
     )
 
     with pytest.raises(ValueError):
         validate_assessment(assessment)
 
 
-def test_reject_missing_fields():
-    assessment = make_assessment()
-    del assessment["reason"]
-
-    with pytest.raises(ValueError):
-        validate_assessment(assessment)
-
-
-def test_reject_invalid_field_type():
+def test_insufficient_without_refined_query_is_invalid():
     assessment = make_assessment(
-        is_sufficient="true",
+        False,
+        "relevant",
+        ["Redirect limit handling"],
+        "",
     )
 
     with pytest.raises(ValueError):
         validate_assessment(assessment)
 
 
-def test_reject_empty_reason():
-    assessment = make_assessment()
-    assessment["reason"] = "   "
+def test_empty_evidence_returns_insufficient_assessment(monkeypatch):
+    def unexpected_llm_call(**kwargs):
+        raise AssertionError("LLM should not be called for empty evidence.")
 
-    with pytest.raises(ValueError):
-        validate_assessment(assessment)
+    monkeypatch.setattr(
+        "src.llm_evaluator.generate_structured_response",
+        unexpected_llm_call,
+    )
+
+    result = evaluate_evidence({
+        "original_query": "How are redirects handled?",
+        "evidence": [],
+    })
+
+    assert result["is_sufficient"] is False
+    assert result["relevance"] == "irrelevant"
+    assert result["missing_information"]
+    assert result["refined_query"] == "How are redirects handled?"

@@ -156,7 +156,7 @@ def search_collection(
     query_vector = query_embedding.tolist()
 
     query_arguments = {
-        "query_embeddings": [query_vector],
+        "query_embeddings": query_vector,
         "n_results": min(top_k, collection.count()),
         "include": [
             "documents",

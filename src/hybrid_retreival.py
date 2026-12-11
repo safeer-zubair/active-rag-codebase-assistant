@@ -51,24 +51,32 @@ def search_bm25(index: dict, query: str, top_k: int = 5) -> list[dict]:
     if not query_tokens:
         return []
 
-    # calculate BM25 relevance scores
     scores = index["bm25"].get_scores(query_tokens)
 
     ranked_indices = sorted(
         range(len(scores)),
         key=lambda i: scores[i],
-        reverse=True
+        reverse=True,
     )
 
     results = []
 
-    for i in ranked_indices[:top_k]:
+    for i in ranked_indices:
+        score = float(scores[i])
+
+        # Ignore documents with no positive BM25 relevance.
+        if score <= 0:
+            continue
+
         results.append({
             "chunk_id": index["ids"][i],
             "document": index["documents"][i],
             "metadata": index["metadatas"][i],
-            "score": float(scores[i]),
+            "score": score,
         })
+
+        if len(results) == top_k:
+            break
 
     return results
 

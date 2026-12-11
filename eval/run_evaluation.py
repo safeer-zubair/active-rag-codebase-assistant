@@ -16,6 +16,7 @@ from src.evaluation import (
     evaluate_query,
     aggregate_metrics,
     aggregate_category_metrics,
+    find_gold_ranks,
 )
 
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
@@ -58,13 +59,25 @@ def extract_symbols(results: list[dict]) -> list[str]:
     for result in results:
         metadata = result["metadata"]
 
+        file_path = metadata.get("file_path")
+
         symbol = (
             metadata.get("qualified_name")
             or metadata.get("symbol_name")
         )
 
-        if symbol:
-            symbols.append(symbol)
+        if not symbol:
+            continue
+
+        if symbol == "__module__":
+            symbol = "__module__"
+
+        if file_path:
+            identifier = f"{file_path}::{symbol}"
+        else:
+            identifier = symbol
+
+        symbols.append(identifier)
 
     return symbols
 
@@ -172,12 +185,73 @@ def evaluate_retriever(
                 vector_weight=1.0,
                 bm25_weight=1.0,
                 exact_weight=3.0,
-            ) 
+            )
+
+            # Diagnostic: Check for duplicate symbols in WRRF results
+            from collections import Counter
+
+            symbol_counts = Counter()
+
+            for result in final_results:
+                metadata = result["metadata"]
+
+                file_path = metadata.get("file_path")
+
+                symbol = (
+                    metadata.get("qualified_name")
+                    or metadata.get("symbol_name")
+                )
+
+                if symbol and symbol != "__module__":
+                    identifier = f"{file_path}::{symbol}"
+                    symbol_counts[identifier] += 1
+
+            duplicates = {
+                symbol: count
+                for symbol, count in symbol_counts.items()
+                if count > 1
+            }
+
+            print("\nDuplicate symbols in WRRF:")
+            for symbol, count in duplicates.items():
+                print(f"{symbol}: {count} chunks") 
 
         else:
             raise ValueError(
                 f"Unknown retreiver: {retriever_name}"
             )
+
+        # 4.1 Retrieval diagnostics for selected questions
+        if retriever_name == "wrrf" and question_id in {
+            "Q01", "Q02", "Q06", "Q09"
+        }:
+
+            print("\n" + "=" * 70)
+            print(f"QUESTION: {question_id}")
+            print(f"QUERY: {query}")
+            print(f"GOLD SYMBOLS: {relevant_symbols}")
+
+            diagnostic_results = {
+                "VECTOR": vector_results,
+                "BM25": bm25_results,
+                "EXACT": exact_results,
+                "WRRF": final_results,
+            }
+
+            for method, results in diagnostic_results.items():
+
+                print(f"\n{method}:")
+
+                ranks = find_gold_ranks(
+                    results,
+                    relevant_symbols,
+                )
+
+                for symbol, rank in ranks.items():
+                    print(
+                        f"  {symbol}: "
+                        f"{rank if rank is not None else 'NOT FOUND'}"
+                    )
 
         # 5. Evaluate retreived symbols
         retrieved_symbols = extract_symbols(
@@ -187,6 +261,14 @@ def evaluate_retriever(
         metrics = evaluate_query(
             retrieved_symbols,
             relevant_symbols,
+        )
+
+        # Diagnostic code: printing the question id, FRR and MRR to see whether the question changes between runs
+        # to confirm the reproducability of the evaluation results
+        print(
+            f"{question_id} | "
+            f"First relevant rank: {metrics['first_relevant_rank']} | "
+            f"MRR: {metrics['mrr']}"
         )
 
         query_results.append(metrics)
