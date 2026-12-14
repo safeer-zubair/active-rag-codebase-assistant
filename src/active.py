@@ -19,6 +19,11 @@ from src.retreival_quality import(
 from src.llm_evaluator import evaluate_evidence
 from src.vector_store import create_vector_store, search_collection
 
+from src.llm_evaluator import (
+    extract_required_aspects,
+    evaluate_evidence,
+)
+
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 
 DEFAULT_TOP_K = 10
@@ -130,7 +135,7 @@ def retrieve_hybrid(
     )
 
     # 5. Find exact qualified identifiers
-    exact_results = []
+    exact_results = search_exact_symbol(bm25_index, query, top_k)
 
     # Diagnostic code
     from collections import Counter
@@ -186,6 +191,7 @@ def retrieve_hybrid(
     return fused_results[:top_k]
 
 
+
 def active_retrieve(
     original_query: str,
     resources: dict,
@@ -195,8 +201,12 @@ def active_retrieve(
     """
     Run the active retrieval loop.
 
-    The system retrieves evidence, evaluates it,
-    refines the query when necessary and retries.
+    Requirements are extracted once from the original question
+    and remain fixed throughout all retrieval attempts.
+
+    The system retrieves evidence, evaluates it against the
+    fixed requirements, refines the query when necessary,
+    and retries.
 
     max_retries is limited to two, meaning at most
     three total retrieval attempts.
@@ -212,19 +222,48 @@ def active_retrieve(
     collection = resources["collection"]
     bm25_index = resources["bm25_index"]
 
+    # --------------------------------------------------
+    # A. Extract requirements ONCE from the original query
+    # --------------------------------------------------
+
+    required_aspects = extract_required_aspects(original_query)
+
+    print("\n" + "=" * 60)
+    print("FIXED REQUIREMENTS")
+    print("=" * 60)
+
+    for aspect in required_aspects:
+        print(
+            f"{aspect['id']} | "
+            f"{aspect['aspect']} | "
+            f"{aspect['description']}"
+        )
+
+    # --------------------------------------------------
+    # B. Initialize retrieval state
+    # --------------------------------------------------
+
     current_query = original_query
     seen_queries = {original_query.strip().lower()}
 
-    # Keep evidence from every attempt.
     collected_evidence = {}
     retrieval_attempts = []
 
     final_assessment = None
     is_sufficient = False
 
+    # --------------------------------------------------
+    # C. Active retrieval loop
+    # --------------------------------------------------
+
     for attempt_number in range(1, max_retries + 2):
 
-        # A. Retrieve using the current search query
+        print("\n" + "=" * 60)
+        print(f"RETRIEVAL ATTEMPT: {attempt_number}")
+        print("SEARCH QUERY:", current_query)
+        print("=" * 60)
+
+        # 1. Retrieve using the current search query
         retrieved_results = retrieve_hybrid(
             query=current_query,
             model=model,
@@ -233,7 +272,7 @@ def active_retrieve(
             top_k=top_k,
         )
 
-        # B. Preserve new evidence without duplicates
+        # 2. Preserve new evidence without duplicates
         for result in retrieved_results:
             chunk_id = result["chunk_id"]
 
@@ -242,24 +281,25 @@ def active_retrieve(
 
         combined_results = list(collected_evidence.values())
 
-        # C. Prepare all accumulated evidence against
-        # the developer's ORIGINAL question
+        # 3. Prepare accumulated evidence against
+        #    the developer's ORIGINAL question
         evidence_bundle = prepare_evidence(
             query=original_query,
             retrieved_results=combined_results,
         )
 
-        # D. Calculate deterministic retrieval diagnostics
+        # 4. Calculate deterministic retrieval diagnostics
         deterministic_assessment = assess_evidence(
             evidence_bundle
         )
 
-        # E. Ask the LLM whether the evidence is sufficient
+        # 5. Evaluate evidence against the SAME fixed requirements
         final_assessment = evaluate_evidence(
-            evidence_bundle
+            evidence_bundle,
+            required_aspects=required_aspects,
         )
 
-        # F. Record what happened during this attempt
+        # 6. Record this attempt
         retrieval_attempts.append({
             "attempt": attempt_number,
             "search_query": current_query,
@@ -269,27 +309,34 @@ def active_retrieve(
             "llm_assessment": final_assessment,
         })
 
-        # G. Stop if sufficient evidence has been found
+        # 7. Stop if sufficient evidence has been found
         if final_assessment["is_sufficient"]:
             is_sufficient = True
             break
 
-        # H. Stop if we have used all allowed attempts
+        # 8. Stop if all allowed attempts have been used
         if attempt_number == max_retries + 1:
             break
 
-        # I. Refine the search query
+        # 9. Refine the search query
         refined_query = final_assessment["refined_query"].strip()
         normalized_query = refined_query.lower()
 
+        # Prevent repeated queries
         if normalized_query in seen_queries:
+            print("Repeated query detected. Stopping retrieval.")
             break
 
         seen_queries.add(normalized_query)
         current_query = refined_query
 
+    # --------------------------------------------------
+    # D. Return final retrieval results
+    # --------------------------------------------------
+
     return {
         "original_query": original_query,
+        "required_aspects": required_aspects,
         "answer_evidence": list(collected_evidence.values()),
         "final_assessment": final_assessment,
         "retrieval_attempts": retrieval_attempts,

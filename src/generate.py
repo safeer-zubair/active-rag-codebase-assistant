@@ -1,6 +1,6 @@
-
 import re
 
+from src.evidence_budget import MAX_PROMPT_CHARS, fit_texts
 from src.llm_client import generate_response
 
 
@@ -40,7 +40,14 @@ def prepare_answer_evidence(evidence: list[dict]) -> tuple[str, dict]:
     evidence_blocks = []
     citation_map = {}
 
-    for index, result in enumerate(evidence, start=1):
+    documents = fit_texts(
+        [result["document"] for result in evidence],
+        MAX_PROMPT_CHARS - len(SYSTEM_PROMPT) - 200 * len(evidence) - 1500,
+    )
+
+    for index, (result, document) in enumerate(
+        zip(evidence, documents), start=1
+    ):
         evidence_id = f"E{index}"
 
         metadata = result["metadata"]
@@ -67,7 +74,7 @@ File: {file_path}
 Lines: {start_line}-{end_line}
 
 Source code:
-{result['document']}
+{document}
 """
         )
 

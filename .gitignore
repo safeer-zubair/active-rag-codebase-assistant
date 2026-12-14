@@ -36,3 +36,6 @@ htmlcov/
 # Vector database and generated indexes
 chroma_db/
 vector_store/
+
+# Evaluation runs
+/eval

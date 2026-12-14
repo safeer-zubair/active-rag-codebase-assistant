@@ -1,0 +1,334 @@
+{
+    "experiment": "Redirect Evidence Sufficiency",
+    "question": "Explain the complete redirect handling process in Requests, including how redirect responses are processed, how the next request is constructed, and how redirect history is maintained.",
+    "timestamp": "2026-12-13T12:26:00.438136+00:00",
+    "required_aspects": [
+        {
+            "id": "R1",
+            "aspect": "Redirect response processing",
+            "description": "Evidence describing how the Requests library detects redirect status codes, extracts the 'Location' header, and determines whether to follow the redirect."
+        },
+        {
+            "id": "R2",
+            "aspect": "Next request construction",
+            "description": "Evidence showing how Requests builds the subsequent request, including method changes (e.g., POST to GET), URL resolution, header adjustments, and body handling."
+        },
+        {
+            "id": "R3",
+            "aspect": "Redirect history maintenance",
+            "description": "Evidence explaining how Requests records each redirect in the response.history list, updates the final response, and manages the maximum redirect limit."
+        }
+    ],
+    "scenarios": {
+        "A": {
+            "scenario": "A",
+            "evidence_count": 5,
+            "evidence_chunk_ids": [
+                "src/requests/models.py:Response.is_redirect:876-881",
+                "src/requests/sessions.py:SessionRedirectMixin.get_redirect_target:134-152",
+                "src/requests/sessions.py:SessionRedirectMixin.resolve_redirects:186-307",
+                "src/requests/sessions.py:SessionRedirectMixin.rebuild_method:370-392",
+                "src/requests/sessions.py:Session.send:752-829"
+            ],
+            "evidence_bundle": {
+                "original_query": "Explain the complete redirect handling process in Requests, including how redirect responses are processed, how the next request is constructed, and how redirect history is maintained.",
+                "retrieved_count": 5,
+                "evidence": [
+                    {
+                        "rank": 1,
+                        "symbol": "Response.is_redirect",
+                        "file_path": "src/requests/models.py",
+                        "start_line": 876,
+                        "end_line": 881,
+                        "code": "Symbol: Response.is_redirect\n    @property\n    def is_redirect(self) -> bool:\n        \"\"\"True if this Response is a well-formed HTTP redirect that could have\n        been processed automatically (by :meth:`Session.resolve_redirects`).\n        \"\"\"\n        return \"location\" in self.headers and self.status_code in REDIRECT_STATI"
+                    },
+                    {
+                        "rank": 2,
+                        "symbol": "SessionRedirectMixin.get_redirect_target",
+                        "file_path": "src/requests/sessions.py",
+                        "start_line": 134,
+                        "end_line": 152,
+                        "code": "Symbol: SessionRedirectMixin.get_redirect_target\n    def get_redirect_target(self, resp: Response) -> str | None:\n        \"\"\"Receives a Response. Returns a redirect URI or ``None``\"\"\"\n        # Due to the nature of how requests processes redirects this method will\n        # be called at least once upon the original response and at least twice\n        # on each subsequent redirect response (if any).\n        # If a custom mixin is used to handle this logic, it may be advantageous\n        # to cache the redirect location onto the response object as a private\n        # attribute.\n        if resp.is_redirect:\n            location = resp.headers[\"location\"]\n            # Currently the underlying http module on py3 decode headers\n            # in latin1, but empirical evidence suggests that latin1 is very\n            # rarely used with non-ASCII characters in HTTP headers.\n            # It is more likely to get UTF8 header rather than latin1.\n            # This causes incorrect handling of UTF8 encoded location headers.\n            # To solve this, we re-encode the location in latin1.\n            location = location.encode(\"latin1\")\n            return to_native_string(location, \"utf8\")\n        return None"
+                    },
+                    {
+                        "rank": 3,
+                        "symbol": "SessionRedirectMixin.resolve_redirects",
+                        "file_path": "src/requests/sessions.py",
+                        "start_line": 186,
+                        "end_line": 307,
+                        "code": "Symbol: SessionRedirectMixin.resolve_redirects\n    def resolve_redirects(\n        self,\n        resp: Response,\n        req: PreparedRequest,\n        stream: bool = False,\n        timeout: _t.TimeoutType = None,\n        verify: _t.VerifyType = True,\n        cert: _t.CertType = None,\n        proxies: dict[str, str] | None = None,\n        yield_requests: bool = False,\n        **adapter_kwargs: Any,\n    ) -> Generator[Response, None, None]:\n        \"\"\"Receives a Response. Returns a generator of Responses or Requests.\"\"\"\n\n        hist: list[Response] = []  # keep track of history\n\n        url = self.get_redirect_target(resp)\n        previous_fragment = urlparse(req.url).fragment\n        while url:\n            prepared_request = req.copy()\n\n            # Update history and keep track of redirects.\n            resp.history = hist[:]\n            hist.append(resp)\n\n            try:\n                resp.content  # Consume socket so it can be released\n            except (ChunkedEncodingError, ContentDecodingError, RuntimeError):\n                resp.raw.read(decode_content=False)\n\n            if len(resp.history) >= self.max_redirects:\n                raise TooManyRedirects(\n                    f\"Exceeded {self.max_redirects} redirects.\", response=resp\n                )\n\n            # Release the connection back into the pool.\n            resp.close()\n\n            # Handle redirection without scheme (see: RFC 1808 Section 4)\n            if url.startswith(\"//\"):\n                parsed_rurl = urlparse(resp.url)\n                url = \":\".join([to_native_string(parsed_rurl.scheme), url])\n\n            # Normalize url case and attach previous fragment if needed (RFC 7231 7.1.2)\n            parsed = urlparse(url)\n            if parsed.fragment == \"\" and previous_fragment:\n                parsed = parsed._replace(fragment=previous_fragment)\n            elif parsed.fragment:\n                previous_fragment = parsed.fragment\n            url = parsed.geturl()\n\n            # Facilitate relative 'location' headers, as allowed by RFC 7231.\n            # (e.g. '/path/to/resource' instead of 'http://domain.tld/path/to/resource')\n            # Compliant with RFC3986, we percent encode the url.\n            if not parsed.netloc:\n                url = urljoin(resp.url, requote_uri(url))\n            else:\n                url = requote_uri(url)\n\n            prepared_request.url = to_native_string(url)\n\n            self.rebuild_method(prepared_request, resp)\n\n            # https://github.com/psf/requests/issues/1084\n            if resp.status_code not in (\n                codes.temporary_redirect,\n                codes.permanent_redirect,\n            ):\n                # https://github.com/psf/requests/issues/3490\n                purged_headers = (\"Content-Length\", \"Content-Type\", \"Transfer-Encoding\")\n                for header in purged_headers:\n                    prepared_request.headers.pop(header, None)\n                prepared_request.body = None\n\n            headers = prepared_request.headers\n            headers.pop(\"Cookie\", None)\n\n            # Extract any cookies sent on the response to the cookiejar\n            # in the new request. Because we've mutated our copied prepared\n            # request, use the old one that we haven't yet touched.\n            cookie_jar = cast(\"CookieJar\", prepared_request._cookies)\n            extract_cookies_to_jar(cookie_jar, req, resp.raw)\n            merge_cookies(cookie_jar, self.cookies)\n            prepared_request.prepare_cookies(cookie_jar)\n\n            # Rebuild auth and proxy information.\n            proxies = self.rebuild_proxies(prepared_request, proxies)\n            self.rebuild_auth(prepared_request, resp)\n\n            # A failed tell() sets `_body_position` to `object()`. This non-None\n            # value ensures `rewindable` will be True, allowing us to raise an\n            # UnrewindableBodyError, instead of hanging the connection.\n            rewindable = prepared_request._body_position is not None and (\n                \"Content-Length\" in headers or \"Transfer-Encoding\" in headers\n            )\n\n            # Attempt to rewind consumed file-like object.\n            if rewindable:\n                rewind_body(prepared_request)\n\n            # Override the original request.\n            req = prepared_request\n\n            if yield_requests:\n                yield req  # type: ignore[misc]  # Internal use only, returns PreparedRequest\n            else:\n                resp = self.send(\n                    req,\n                    stream=stream,\n                    timeout=timeout,\n                    verify=verify,\n                    cert=cert,\n                    proxies=proxies,\n                    allow_redirects=False,\n                    **adapter_kwargs,\n                )\n\n                extract_cookies_to_jar(self.cookies, prepared_request, resp.raw)\n\n                # extract redirect url, if any, for the next loop\n                url = self.get_redirect_target(resp)\n                yield resp"
+                    },
+                    {
+                        "rank": 4,
+                        "symbol": "SessionRedirectMixin.rebuild_method",
+                        "file_path": "src/requests/sessions.py",
+                        "start_line": 370,
+                        "end_line": 392,
+                        "code": "Symbol: SessionRedirectMixin.rebuild_method\n    def rebuild_method(\n        self, prepared_request: PreparedRequest, response: Response\n    ) -> None:\n        \"\"\"When being redirected we may want to change the method of the request\n        based on certain specs or browser behavior.\n        \"\"\"\n        method = prepared_request.method\n\n        # https://tools.ietf.org/html/rfc7231#section-6.4.4\n        if response.status_code == codes.see_other and method != \"HEAD\":\n            method = \"GET\"\n\n        # Do what the browsers do, despite standards...\n        # First, turn 302s into GETs.\n        if response.status_code == codes.found and method != \"HEAD\":\n            method = \"GET\"\n\n        # Second, if a POST is responded to with a 301, turn it into a GET.\n        # This bizarre behaviour is explained in Issue 1704.\n        if response.status_code == codes.moved and method == \"POST\":\n            method = \"GET\"\n\n        prepared_request.method = method"
+                    },
+                    {
+                        "rank": 5,
+                        "symbol": "Session.send",
+                        "file_path": "src/requests/sessions.py",
+                        "start_line": 752,
+                        "end_line": 829,
+                        "code": "Symbol: Session.send\n    def send(self, request: PreparedRequest, **kwargs: Any) -> Response:\n        \"\"\"Send a given PreparedRequest.\n\n        :rtype: requests.Response\n        \"\"\"\n        # Set defaults that the hooks can utilize to ensure they always have\n        # the correct parameters to reproduce the previous request.\n        kwargs.setdefault(\"stream\", self.stream)\n        kwargs.setdefault(\"verify\", self.verify)\n        kwargs.setdefault(\"cert\", self.cert)\n        if \"proxies\" not in kwargs:\n            kwargs[\"proxies\"] = resolve_proxies(request, self.proxies, self.trust_env)\n\n        # It's possible that users might accidentally send a Request object.\n        # Guard against that specific failure case.\n        if isinstance(request, Request):\n            raise ValueError(\"You can only send PreparedRequests.\")\n\n        assert _is_prepared(request)\n\n        # Set up variables needed for resolve_redirects and dispatching of hooks\n        allow_redirects = kwargs.pop(\"allow_redirects\", True)\n        stream = kwargs.get(\"stream\")\n        hooks = request.hooks\n\n        # Get the appropriate adapter to use\n        adapter = self.get_adapter(url=request.url)\n\n        # Start time (approximately) of the request\n        start = preferred_clock()\n\n        # Send the request\n        r = adapter.send(request, **kwargs)\n\n        # Total elapsed time of the request (approximately)\n        elapsed = preferred_clock() - start\n        r.elapsed = timedelta(seconds=elapsed)\n\n        # Response manipulation hooks\n        r = dispatch_hook(\"response\", hooks, r, **kwargs)\n\n        # Persist cookies\n        if r.history:\n            # If the hooks create history then we want those cookies too\n            for resp in r.history:\n                extract_cookies_to_jar(self.cookies, resp.request, resp.raw)\n\n        extract_cookies_to_jar(self.cookies, request, r.raw)\n\n        # Resolve redirects if allowed.\n        if allow_redirects:\n            # Redirect resolving generator.\n            gen = self.resolve_redirects(r, request, **kwargs)\n            history = [resp for resp in gen]\n        else:\n            history = []\n\n        # Shuffle things around if there's history.\n        if history:\n            # Insert the first (original) request at the start\n            history.insert(0, r)\n            # Get the last request made\n            r = history.pop()\n            r.history = history\n\n        # If redirects aren't being followed, store the response on the Request for Response.next().\n        if not allow_redirects:\n            try:\n                r._next = next(  # type: ignore[assignment]  # yield_requests=True returns PreparedRequest\n                    self.resolve_redirects(r, request, yield_requests=True, **kwargs)\n                )\n            except StopIteration:\n                pass\n\n        if not stream:\n            r.content\n\n        return r"
+                    }
+                ]
+            },
+            "assessment": {
+                "required_aspects": [
+                    {
+                        "id": "R1",
+                        "aspect": "Redirect response processing",
+                        "description": "Evidence describing how the Requests library detects redirect status codes, extracts the 'Location' header, and determines whether to follow the redirect."
+                    },
+                    {
+                        "id": "R2",
+                        "aspect": "Next request construction",
+                        "description": "Evidence showing how Requests builds the subsequent request, including method changes (e.g., POST to GET), URL resolution, header adjustments, and body handling."
+                    },
+                    {
+                        "id": "R3",
+                        "aspect": "Redirect history maintenance",
+                        "description": "Evidence explaining how Requests records each redirect in the response.history list, updates the final response, and manages the maximum redirect limit."
+                    }
+                ],
+                "aspect_assessments": [
+                    {
+                        "aspect_id": "R1",
+                        "aspect": "Redirect response processing",
+                        "coverage": "covered",
+                        "supporting_evidence_ranks": [
+                            1,
+                            2
+                        ],
+                        "explanation": "Rank 1 shows the Response.is_redirect property that checks for a redirect status code and the presence of a 'Location' header. Rank 2 (SessionRedirectMixin.get_redirect_target) extracts the 'Location' header and returns the redirect target, completing the detection and extraction logic."
+                    },
+                    {
+                        "aspect_id": "R2",
+                        "aspect": "Next request construction",
+                        "coverage": "covered",
+                        "supporting_evidence_ranks": [
+                            3,
+                            4
+                        ],
+                        "explanation": "Rank 3 (SessionRedirectMixin.resolve_redirects) creates a copy of the original PreparedRequest, resolves relative URLs, rebuilds the method via rebuild_method, adjusts headers, body, cookies, auth, and proxies, and then sends the new request. Rank 4 (SessionRedirectMixin.rebuild_method) details the method changes (POST\u2192GET, handling of 301/302/303) required during redirects."
+                    },
+                    {
+                        "aspect_id": "R3",
+                        "aspect": "Redirect history maintenance",
+                        "coverage": "covered",
+                        "supporting_evidence_ranks": [
+                            3,
+                            5
+                        ],
+                        "explanation": "Rank 3 maintains a 'hist' list, assigns it to resp.history, appends each response, and raises TooManyRedirects when the max limit is exceeded. Rank 5 (Session.send) collects the generator output from resolve_redirects, inserts the original response, builds the final response.history list, and returns the assembled response."
+                    }
+                ],
+                "is_sufficient": true,
+                "relevance": "relevant",
+                "reason": "All three required aspects are fully addressed by the provided code snippets, with explicit logic for detecting redirects, constructing the subsequent request, and maintaining redirect history.",
+                "missing_information": [],
+                "refined_query": ""
+            }
+        },
+        "B": {
+            "scenario": "B",
+            "evidence_count": 4,
+            "evidence_chunk_ids": [
+                "src/requests/models.py:Response.is_redirect:876-881",
+                "src/requests/sessions.py:SessionRedirectMixin.get_redirect_target:134-152",
+                "src/requests/sessions.py:SessionRedirectMixin.resolve_redirects:186-307",
+                "src/requests/sessions.py:SessionRedirectMixin.rebuild_method:370-392"
+            ],
+            "evidence_bundle": {
+                "original_query": "Explain the complete redirect handling process in Requests, including how redirect responses are processed, how the next request is constructed, and how redirect history is maintained.",
+                "retrieved_count": 4,
+                "evidence": [
+                    {
+                        "rank": 1,
+                        "symbol": "Response.is_redirect",
+                        "file_path": "src/requests/models.py",
+                        "start_line": 876,
+                        "end_line": 881,
+                        "code": "Symbol: Response.is_redirect\n    @property\n    def is_redirect(self) -> bool:\n        \"\"\"True if this Response is a well-formed HTTP redirect that could have\n        been processed automatically (by :meth:`Session.resolve_redirects`).\n        \"\"\"\n        return \"location\" in self.headers and self.status_code in REDIRECT_STATI"
+                    },
+                    {
+                        "rank": 2,
+                        "symbol": "SessionRedirectMixin.get_redirect_target",
+                        "file_path": "src/requests/sessions.py",
+                        "start_line": 134,
+                        "end_line": 152,
+                        "code": "Symbol: SessionRedirectMixin.get_redirect_target\n    def get_redirect_target(self, resp: Response) -> str | None:\n        \"\"\"Receives a Response. Returns a redirect URI or ``None``\"\"\"\n        # Due to the nature of how requests processes redirects this method will\n        # be called at least once upon the original response and at least twice\n        # on each subsequent redirect response (if any).\n        # If a custom mixin is used to handle this logic, it may be advantageous\n        # to cache the redirect location onto the response object as a private\n        # attribute.\n        if resp.is_redirect:\n            location = resp.headers[\"location\"]\n            # Currently the underlying http module on py3 decode headers\n            # in latin1, but empirical evidence suggests that latin1 is very\n            # rarely used with non-ASCII characters in HTTP headers.\n            # It is more likely to get UTF8 header rather than latin1.\n            # This causes incorrect handling of UTF8 encoded location headers.\n            # To solve this, we re-encode the location in latin1.\n            location = location.encode(\"latin1\")\n            return to_native_string(location, \"utf8\")\n        return None"
+                    },
+                    {
+                        "rank": 3,
+                        "symbol": "SessionRedirectMixin.resolve_redirects",
+                        "file_path": "src/requests/sessions.py",
+                        "start_line": 186,
+                        "end_line": 307,
+                        "code": "Symbol: SessionRedirectMixin.resolve_redirects\n    def resolve_redirects(\n        self,\n        resp: Response,\n        req: PreparedRequest,\n        stream: bool = False,\n        timeout: _t.TimeoutType = None,\n        verify: _t.VerifyType = True,\n        cert: _t.CertType = None,\n        proxies: dict[str, str] | None = None,\n        yield_requests: bool = False,\n        **adapter_kwargs: Any,\n    ) -> Generator[Response, None, None]:\n        \"\"\"Receives a Response. Returns a generator of Responses or Requests.\"\"\"\n\n        hist: list[Response] = []  # keep track of history\n\n        url = self.get_redirect_target(resp)\n        previous_fragment = urlparse(req.url).fragment\n        while url:\n            prepared_request = req.copy()\n\n            # Update history and keep track of redirects.\n            resp.history = hist[:]\n            hist.append(resp)\n\n            try:\n                resp.content  # Consume socket so it can be released\n            except (ChunkedEncodingError, ContentDecodingError, RuntimeError):\n                resp.raw.read(decode_content=False)\n\n            if len(resp.history) >= self.max_redirects:\n                raise TooManyRedirects(\n                    f\"Exceeded {self.max_redirects} redirects.\", response=resp\n                )\n\n            # Release the connection back into the pool.\n            resp.close()\n\n            # Handle redirection without scheme (see: RFC 1808 Section 4)\n            if url.startswith(\"//\"):\n                parsed_rurl = urlparse(resp.url)\n                url = \":\".join([to_native_string(parsed_rurl.scheme), url])\n\n            # Normalize url case and attach previous fragment if needed (RFC 7231 7.1.2)\n            parsed = urlparse(url)\n            if parsed.fragment == \"\" and previous_fragment:\n                parsed = parsed._replace(fragment=previous_fragment)\n            elif parsed.fragment:\n                previous_fragment = parsed.fragment\n            url = parsed.geturl()\n\n            # Facilitate relative 'location' headers, as allowed by RFC 7231.\n            # (e.g. '/path/to/resource' instead of 'http://domain.tld/path/to/resource')\n            # Compliant with RFC3986, we percent encode the url.\n            if not parsed.netloc:\n                url = urljoin(resp.url, requote_uri(url))\n            else:\n                url = requote_uri(url)\n\n            prepared_request.url = to_native_string(url)\n\n            self.rebuild_method(prepared_request, resp)\n\n            # https://github.com/psf/requests/issues/1084\n            if resp.status_code not in (\n                codes.temporary_redirect,\n                codes.permanent_redirect,\n            ):\n                # https://github.com/psf/requests/issues/3490\n                purged_headers = (\"Content-Length\", \"Content-Type\", \"Transfer-Encoding\")\n                for header in purged_headers:\n                    prepared_request.headers.pop(header, None)\n                prepared_request.body = None\n\n            headers = prepared_request.headers\n            headers.pop(\"Cookie\", None)\n\n            # Extract any cookies sent on the response to the cookiejar\n            # in the new request. Because we've mutated our copied prepared\n            # request, use the old one that we haven't yet touched.\n            cookie_jar = cast(\"CookieJar\", prepared_request._cookies)\n            extract_cookies_to_jar(cookie_jar, req, resp.raw)\n            merge_cookies(cookie_jar, self.cookies)\n            prepared_request.prepare_cookies(cookie_jar)\n\n            # Rebuild auth and proxy information.\n            proxies = self.rebuild_proxies(prepared_request, proxies)\n            self.rebuild_auth(prepared_request, resp)\n\n            # A failed tell() sets `_body_position` to `object()`. This non-None\n            # value ensures `rewindable` will be True, allowing us to raise an\n            # UnrewindableBodyError, instead of hanging the connection.\n            rewindable = prepared_request._body_position is not None and (\n                \"Content-Length\" in headers or \"Transfer-Encoding\" in headers\n            )\n\n            # Attempt to rewind consumed file-like object.\n            if rewindable:\n                rewind_body(prepared_request)\n\n            # Override the original request.\n            req = prepared_request\n\n            if yield_requests:\n                yield req  # type: ignore[misc]  # Internal use only, returns PreparedRequest\n            else:\n                resp = self.send(\n                    req,\n                    stream=stream,\n                    timeout=timeout,\n                    verify=verify,\n                    cert=cert,\n                    proxies=proxies,\n                    allow_redirects=False,\n                    **adapter_kwargs,\n                )\n\n                extract_cookies_to_jar(self.cookies, prepared_request, resp.raw)\n\n                # extract redirect url, if any, for the next loop\n                url = self.get_redirect_target(resp)\n                yield resp"
+                    },
+                    {
+                        "rank": 4,
+                        "symbol": "SessionRedirectMixin.rebuild_method",
+                        "file_path": "src/requests/sessions.py",
+                        "start_line": 370,
+                        "end_line": 392,
+                        "code": "Symbol: SessionRedirectMixin.rebuild_method\n    def rebuild_method(\n        self, prepared_request: PreparedRequest, response: Response\n    ) -> None:\n        \"\"\"When being redirected we may want to change the method of the request\n        based on certain specs or browser behavior.\n        \"\"\"\n        method = prepared_request.method\n\n        # https://tools.ietf.org/html/rfc7231#section-6.4.4\n        if response.status_code == codes.see_other and method != \"HEAD\":\n            method = \"GET\"\n\n        # Do what the browsers do, despite standards...\n        # First, turn 302s into GETs.\n        if response.status_code == codes.found and method != \"HEAD\":\n            method = \"GET\"\n\n        # Second, if a POST is responded to with a 301, turn it into a GET.\n        # This bizarre behaviour is explained in Issue 1704.\n        if response.status_code == codes.moved and method == \"POST\":\n            method = \"GET\"\n\n        prepared_request.method = method"
+                    }
+                ]
+            },
+            "assessment": {
+                "required_aspects": [
+                    {
+                        "id": "R1",
+                        "aspect": "Redirect response processing",
+                        "description": "Evidence describing how the Requests library detects redirect status codes, extracts the 'Location' header, and determines whether to follow the redirect."
+                    },
+                    {
+                        "id": "R2",
+                        "aspect": "Next request construction",
+                        "description": "Evidence showing how Requests builds the subsequent request, including method changes (e.g., POST to GET), URL resolution, header adjustments, and body handling."
+                    },
+                    {
+                        "id": "R3",
+                        "aspect": "Redirect history maintenance",
+                        "description": "Evidence explaining how Requests records each redirect in the response.history list, updates the final response, and manages the maximum redirect limit."
+                    }
+                ],
+                "aspect_assessments": [
+                    {
+                        "aspect_id": "R1",
+                        "aspect": "Redirect response processing",
+                        "coverage": "covered",
+                        "supporting_evidence_ranks": [
+                            1,
+                            2
+                        ],
+                        "explanation": "Rank 1 shows `Response.is_redirect` checking for a 'location' header and redirect status codes. Rank 2 (`SessionRedirectMixin.get_redirect_target`) extracts the Location header and returns the redirect URI, demonstrating how Requests determines whether to follow a redirect."
+                    },
+                    {
+                        "aspect_id": "R2",
+                        "aspect": "Next request construction",
+                        "coverage": "covered",
+                        "supporting_evidence_ranks": [
+                            3,
+                            4
+                        ],
+                        "explanation": "Rank 3 (`SessionRedirectMixin.resolve_redirects`) creates a copy of the original request, resolves relative URLs, normalizes fragments, updates the request URL, and calls `rebuild_method`. Rank 4 (`SessionRedirectMixin.rebuild_method`) shows method changes (e.g., POST\u2192GET) based on status codes, and the code in rank 3 also removes/adjusts headers and body, covering full construction of the subsequent request."
+                    },
+                    {
+                        "aspect_id": "R3",
+                        "aspect": "Redirect history maintenance",
+                        "coverage": "covered",
+                        "supporting_evidence_ranks": [
+                            3
+                        ],
+                        "explanation": "Rank 3 maintains a `hist` list, assigns it to `resp.history`, appends each response, and checks `self.max_redirects` to enforce the redirect limit, fully describing how redirect history is recorded and limited."
+                    }
+                ],
+                "is_sufficient": true,
+                "relevance": "relevant",
+                "reason": "All required aspects are directly addressed by the provided evidence with sufficient detail.",
+                "missing_information": [],
+                "refined_query": ""
+            }
+        },
+        "C": {
+            "scenario": "C",
+            "evidence_count": 3,
+            "evidence_chunk_ids": [
+                "docs/user/quickstart.rst:225-264:doc0",
+                "docs/user/quickstart.rst:481-520:doc0",
+                "docs/user/quickstart.rst:513-552:doc0"
+            ],
+            "evidence_bundle": {
+                "original_query": "Explain the complete redirect handling process in Requests, including how redirect responses are processed, how the next request is constructed, and how redirect history is maintained.",
+                "retrieved_count": 3,
+                "evidence": [
+                    {
+                        "rank": 1,
+                        "symbol": "__module__",
+                        "file_path": "docs/user/quickstart.rst",
+                        "start_line": 225,
+                        "end_line": 264,
+                        "code": "Section: Introduction\n  Check details in :ref:`netrc authentication <authentication>`.\n* Authorization headers will be removed if you get redirected off-host.\n* Proxy-Authorization headers will be overridden by proxy credentials provided in the URL.\n* Content-Length headers will be overridden when we can determine the length of the content.\n\nFurthermore, Requests does not change its behavior at all based on which custom headers are specified. The headers are simply passed on into the final request.\n\nNote: All header values must be a ``string``, bytestring, or unicode. While permitted, it's advised to avoid passing unicode header values.\n\nMore complicated POST requests\n------------------------------\n\nTypically, you want to send some form-encoded data \u2014 much like an HTML form.\nTo do this, simply pass a dictionary to the ``data`` argument. Your\ndictionary of data will automatically be form-encoded when the request is made::\n\n    >>> payload = {'key1': 'value1', 'key2': 'value2'}\n\n    >>> r = requests.post('https://httpbin.org/post', data=payload)\n    >>> print(r.text)\n    {\n      ...\n      \"form\": {\n        \"key2\": \"value2\",\n        \"key1\": \"value1\"\n      },\n      ...\n    }\n\nThe ``data`` argument can also have multiple values for each key. This can be\ndone by making ``data`` either a list of tuples or a dictionary with lists\nas values. This is particularly useful when the form has multiple elements that\nuse the same key::\n\n    >>> payload_tuples = [('key1', 'value1'), ('key1', 'value2')]\n    >>> r1 = requests.post('https://httpbin.org/post', data=payload_tuples)\n    >>> payload_dict = {'key1': ['value1', 'value2']}\n    >>> r2 = requests.post('https://httpbin.org/post', data=payload_dict)\n    >>> print(r1.text)\n    {"
+                    },
+                    {
+                        "rank": 2,
+                        "symbol": "__module__",
+                        "file_path": "docs/user/quickstart.rst",
+                        "start_line": 481,
+                        "end_line": 520,
+                        "code": "Section: Introduction\n-----------------------\n\nBy default Requests will perform location redirection for all verbs except\nHEAD.\n\nWe can use the ``history`` property of the Response object to track redirection.\n\nThe :attr:`Response.history <requests.Response.history>` list contains the\n:class:`Response <requests.Response>` objects that were created in order to\ncomplete the request. The list is sorted from the oldest to the most recent\nresponse.\n\nFor example, GitHub redirects all HTTP requests to HTTPS::\n\n    >>> r = requests.get('http://github.com/')\n\n    >>> r.url\n    'https://github.com/'\n\n    >>> r.status_code\n    200\n\n    >>> r.history\n    [<Response [301]>]\n\n\nIf you're using GET, OPTIONS, POST, PUT, PATCH or DELETE, you can disable\nredirection handling with the ``allow_redirects`` parameter::\n\n    >>> r = requests.get('http://github.com/', allow_redirects=False)\n\n    >>> r.status_code\n    301\n\n    >>> r.history\n    []\n\nIf you're using HEAD, you can enable redirection as well::\n\n    >>> r = requests.head('http://github.com/', allow_redirects=True)"
+                    },
+                    {
+                        "rank": 3,
+                        "symbol": "__module__",
+                        "file_path": "docs/user/quickstart.rst",
+                        "start_line": 513,
+                        "end_line": 552,
+                        "code": "Section: Introduction\n    301\n\n    >>> r.history\n    []\n\nIf you're using HEAD, you can enable redirection as well::\n\n    >>> r = requests.head('http://github.com/', allow_redirects=True)\n\n    >>> r.url\n    'https://github.com/'\n\n    >>> r.history\n    [<Response [301]>]\n\n\nTimeouts\n--------\n\nYou can tell Requests to stop waiting for a response after a given number of\nseconds with the ``timeout`` parameter. Nearly all production code should use\nthis parameter in nearly all requests. Failure to do so can cause your program\nto hang indefinitely::\n\n    >>> requests.get('https://github.com/', timeout=0.001)\n    Traceback (most recent call last):\n      File \"<stdin>\", line 1, in <module>\n    requests.exceptions.Timeout: HTTPConnectionPool(host='github.com', port=80): Request timed out. (timeout=0.001)\n\n\n.. admonition:: Note\n\n    ``timeout`` is not a time limit on the entire response download;\n    rather, an exception is raised if the server has not issued a\n    response for ``timeout`` seconds (more precisely, if no bytes have been\n    received on the underlying socket for ``timeout`` seconds). If no timeout is specified explicitly, requests do\n    not time out.\n\n\nErrors and Exceptions"
+                    }
+                ]
+            },
+            "assessment": {
+                "required_aspects": [
+                    {
+                        "id": "R1",
+                        "aspect": "Redirect response processing",
+                        "description": "Evidence describing how the Requests library detects redirect status codes, extracts the 'Location' header, and determines whether to follow the redirect."
+                    },
+                    {
+                        "id": "R2",
+                        "aspect": "Next request construction",
+                        "description": "Evidence showing how Requests builds the subsequent request, including method changes (e.g., POST to GET), URL resolution, header adjustments, and body handling."
+                    },
+                    {
+                        "id": "R3",
+                        "aspect": "Redirect history maintenance",
+                        "description": "Evidence explaining how Requests records each redirect in the response.history list, updates the final response, and manages the maximum redirect limit."
+                    }
+                ],
+                "aspect_assessments": [
+                    {
+                        "aspect_id": "R1",
+                        "aspect": "Redirect response processing",
+                        "coverage": "partially_covered",
+                        "supporting_evidence_ranks": [
+                            2
+                        ],
+                        "explanation": "The evidence notes that Requests performs location redirection for most verbs and mentions the existence of redirects, but it does not describe how status codes are detected, how the 'Location' header is extracted, or the decision logic for following a redirect."
+                    },
+                    {
+                        "aspect_id": "R2",
+                        "aspect": "Next request construction",
+                        "coverage": "missing",
+                        "supporting_evidence_ranks": [],
+                        "explanation": "None of the retrieved snippets explain how Requests builds the follow\u2011up request, including method changes, URL resolution, header or body adjustments."
+                    },
+                    {
+                        "aspect_id": "R3",
+                        "aspect": "Redirect history maintenance",
+                        "coverage": "partially_covered",
+                        "supporting_evidence_ranks": [
+                            2
+                        ],
+                        "explanation": "The evidence describes the `Response.history` list and shows how it can be inspected, but it does not cover how the history list is populated during redirects or how the maximum redirect limit is enforced."
+                    }
+                ],
+                "is_sufficient": false,
+                "relevance": "relevant",
+                "reason": "While the evidence touches on redirect history and mentions that redirects are performed, it lacks detailed information on how redirect responses are processed and how the subsequent request is constructed. Two required aspects are only partially covered and one is completely missing, making the evidence insufficient to answer the original question fully.",
+                "missing_information": [
+                    "Detailed logic for detecting redirect status codes and extracting the 'Location' header (R1).",
+                    "Implementation steps for constructing the next request after a redirect, including method changes, URL resolution, and header/body handling (R2).",
+                    "How the redirect history list is populated and how the maximum redirect limit is enforced (R3)."
+                ],
+                "refined_query": "Provide source\u2011code excerpts or detailed documentation from the Requests library that explain the redirect handling workflow: how a response with a 3xx status code is detected, how the 'Location' header is parsed, the criteria for following the redirect, how the next request is built (method rewriting, URL resolution, header and body adjustments), and how each redirect is recorded in `Response.history` including enforcement of the maximum redirect limit."
+            }
+        }
+    }
+}
