@@ -31,6 +31,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 import src.active as active  # noqa: E402
 import src.generate as generate  # noqa: E402
+import src.dependency_check as dependency_check  # noqa: E402
 import src.llm_client as llm_client  # noqa: E402
 import src.llm_evaluator as llm_evaluator  # noqa: E402
 from src.hybrid_retreival import (  # noqa: E402
@@ -189,6 +190,7 @@ class Recorder:
         self.retrievals = []
         self.aspects = []
         self.assessments = []
+        self.reports = []
         self.llm_calls = 0
         self.waited = 0
         self.raw_answer = None
@@ -208,6 +210,7 @@ class Recorder:
         def wrapper(*args, **kwargs):
             assessment = function(*args, **kwargs)
             self.assessments.append(assessment)
+            self.reports.append(dict(dependency_check.last_report))
             return assessment
         return wrapper
 
@@ -386,6 +389,10 @@ def evaluate_active(question, resources, recorder, args, log_path) -> dict:
                 recorder.assessments[number - 1]
                 if number <= len(recorder.assessments) else None
             ),
+            "dependency_report": (
+                recorder.reports[number - 1]
+                if number <= len(recorder.reports) else None
+            ),
         })
 
     evidence = list(collected.values())
@@ -479,11 +486,18 @@ def summarize_retrieval(rows: list[dict]) -> list[dict]:
 
 
 def summarize_active(records: list[dict]) -> list[dict]:
-    categories = ["ALL"] + sorted({r["category"] for r in records})
+    scopes = (
+        ["ALL"]
+        + [f"split:{s}" for s in sorted({r["split"] for r in records})]
+        + sorted({r["category"] for r in records})
+    )
     summary = []
 
-    for category in categories:
-        group = [r for r in records if category in ("ALL", r["category"])]
+    for category in scopes:
+        group = [
+            r for r in records
+            if category in ("ALL", r["category"], f"split:{r['split']}")
+        ]
         ok = [r for r in group if r["status"] == "ok"]
         verdicts = [r["verdict"] for r in ok]
         summary.append({
@@ -612,14 +626,17 @@ def print_scores(retrieval: list[dict], records: list[dict]) -> None:
                 print(f"{row['method']:<10} {scores}")
 
     if records:
-        total = summarize_active(records)[0]
-        print(f"\nACTIVE LOOP ({total['runs']} runs, {total['failed']} failed)")
-        for key in (
+        keys = (
             "first_recall", "final_recall", "same_budget_recall",
             "true_suff", "false_suff", "true_insuff", "false_insuff",
             "attempts",
-        ):
-            print(f"{key:<20} {total[key]}")
+        )
+        for row in summarize_active(records):
+            if row["category"] == "ALL" or row["category"].startswith("split:"):
+                print(f"\nACTIVE LOOP: {row['category']} "
+                      f"({row['runs']} runs, {row['failed']} failed)")
+                for key in keys:
+                    print(f"{key:<20} {row[key]}")
 
 
 # ----------------------------------------------------------------------
@@ -689,6 +706,10 @@ def main():
         elif not os.getenv("GROQ_API_KEY"):
             sys.exit("GROQ_API_KEY is not set. Add it to .env or use --retrieval-only.")
         print(f"LLM: {llm}")
+        print(
+            f"Dependency check: {'on' if dependency_check.ENABLED else 'off'}, "
+            f"{len(dependency_check._qualified)} known symbols registered"
+        )
 
         if args.resume:
             previous = saved.get("llm", f"groq:{saved.get('groq_model')}")
@@ -724,6 +745,7 @@ def main():
             "indexed_chunks": resources["collection"].count(),
             "embedding_model": active.MODEL_NAME,
             "llm": llm,
+            "unseen_dependency_check": dependency_check.ENABLED,
             "max_prompt_chars": int(os.getenv("MAX_PROMPT_CHARS", 0)) or None,
             "ollama_num_ctx": llm_client.get_num_ctx(),
             "dataset_sha256": hashlib.sha256(dataset_path.read_bytes()).hexdigest(),

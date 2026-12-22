@@ -90,6 +90,8 @@ def validate_and_resolve_citations(
     valid IDs with their actual source locations
     """
 
+    answer = expand_grouped_citations(answer)
+
     used_ids = re.findall(r"\[(E\d+)\]", answer)
 
     if not used_ids:
@@ -180,3 +182,14 @@ Do not introduce unsupported technical details.
         ),
         "citations": citation_map,
     }
+
+def expand_grouped_citations(answer: str) -> str:
+    """Turn [E1, E9] into [E1][E9], so every ID can be resolved."""
+
+    def expand(match):
+        return "".join(
+            f"[{evidence_id}]"
+            for evidence_id in re.findall(r"E\d+", match.group(1))
+        )
+
+    return re.sub(r"\[(E\d+(?:\s*[,;]\s*E\d+)+)\]", expand, answer)

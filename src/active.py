@@ -4,6 +4,8 @@ from pathlib import Path
 
 from sentence_transformers import SentenceTransformer
 
+from src.dependency_check import register_known_symbols
+
 from src.hybrid_retreival import(
     build_bm25_index,
     reciprocal_rank_fusion,
@@ -49,6 +51,8 @@ def load_retrieval_resources(project_root: Path):
         )
 
     bm25_index = build_bm25_index(collection)
+
+    register_known_symbols(bm25_index["metadatas"])
 
     return{
         "model": model,
