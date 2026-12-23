@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codebase Assistant</title>
+  <link rel="icon" href="/static/icons/app.svg">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<!-- ============ Menu bar ============ -->
+
+<header class="menu-bar">
+  <nav aria-label="Menus">
+    <details class="menu" name="menu">
+      <summary aria-label="Codebase Assistant"><img src="/static/icons/app.svg" alt=""></summary>
+      <div class="menu-items">
+        <button data-action="open-dialog" data-target="about">About Codebase Assistant…</button>
+      </div>
+    </details>
+
+    <details class="menu" name="menu">
+      <summary>File</summary>
+      <div class="menu-items">
+        <button data-action="new-question">New Question</button>
+        <button data-action="open-dialog" data-target="repository">Open Repository…</button>
+        <hr>
+        <button data-action="save-answer" id="menu-save" disabled>Save Answer</button>
+        <button data-action="clear-history" id="menu-clear" disabled>Clear History…</button>
+      </div>
+    </details>
+
+    <details class="menu" name="menu">
+      <summary>View</summary>
+      <div class="menu-items">
+        <button data-action="open-window" data-target="ask">Question and Answer</button>
+        <button data-action="open-window" data-target="evidence">Evidence</button>
+        <button data-action="open-window" data-target="history">History</button>
+        <button data-action="open-window" data-target="settings">Search Settings</button>
+        <hr>
+        <button data-action="tidy-up">Tidy Up Windows</button>
+      </div>
+    </details>
+  </nav>
+  <time id="clock"></time>
+</header>
+
+
+<main class="desktop">
+
+  <!-- ============ Desktop icons ============ -->
+
+  <div class="icons">
+    <button data-action="open-dialog" data-target="repository">
+      <img src="/static/icons/disk.svg" alt=""><span id="disk-name">Open Repository</span>
+    </button>
+    <button data-action="open-window" data-target="evidence">
+      <img src="/static/icons/evidence.svg" alt=""><span>Evidence</span>
+    </button>
+    <button data-action="open-window" data-target="history">
+      <img src="/static/icons/history.svg" alt=""><span>History</span>
+    </button>
+    <button data-action="open-window" data-target="settings">
+      <img src="/static/icons/settings.svg" alt=""><span>Search Settings</span>
+    </button>
+  </div>
+
+
+  <!-- ============ Question and answer ============ -->
+
+  <section class="window" id="ask" aria-labelledby="ask-title">
+    <div class="title-bar">
+      <button class="box close" data-action="close-window" aria-label="Close"></button>
+      <h1 id="ask-title">Ask the Codebase</h1>
+      <button class="box shade" data-action="shade-window" aria-label="Collapse"></button>
+    </div>
+    <div class="info-bar" id="repo-info">Starting…</div>
+
+    <form class="question" id="ask-form">
+      <label for="question">What would you like to know?</label>
+      <textarea id="question" rows="3" required
+                placeholder="Ask how something works, or where it is defined"></textarea>
+      <div class="row">
+        <small>Return to ask, Shift-Return for a new line</small>
+        <button class="button default" id="ask-button" disabled>Ask</button>
+      </div>
+    </form>
+
+    <div class="paper" id="answer" aria-live="polite"></div>
+  </section>
+
+
+  <!-- ============ Evidence ============ -->
+
+  <section class="window" id="evidence" aria-labelledby="evidence-title" hidden>
+    <div class="title-bar">
+      <button class="box close" data-action="close-window" aria-label="Close"></button>
+      <h2 id="evidence-title">Evidence</h2>
+      <button class="box shade" data-action="shade-window" aria-label="Collapse"></button>
+    </div>
+    <div class="tabs">
+      <button data-action="show-tab" data-target="sources" aria-pressed="true">Sources</button>
+      <button data-action="show-tab" data-target="requirements" aria-pressed="false">Requirements</button>
+      <button data-action="show-tab" data-target="steps" aria-pressed="false">Search Steps</button>
+    </div>
+    <div class="tab-page" id="sources">
+      <div class="list" id="source-list"></div>
+      <div class="code-title" id="code-title"></div>
+      <pre class="code" id="code" tabindex="0"></pre>
+    </div>
+    <div class="tab-page paper" id="requirements" hidden></div>
+    <div class="tab-page paper" id="steps" hidden></div>
+  </section>
+
+
+  <!-- ============ History ============ -->
+
+  <section class="window" id="history" aria-labelledby="history-title" hidden>
+    <div class="title-bar">
+      <button class="box close" data-action="close-window" aria-label="Close"></button>
+      <h2 id="history-title">History</h2>
+      <button class="box shade" data-action="shade-window" aria-label="Collapse"></button>
+    </div>
+    <div class="list" id="history-list"></div>
+  </section>
+
+
+  <!-- ============ Search settings ============ -->
+
+  <section class="window" id="settings" aria-labelledby="settings-title" hidden>
+    <div class="title-bar">
+      <button class="box close" data-action="close-window" aria-label="Close"></button>
+      <h2 id="settings-title">Search Settings</h2>
+      <button class="box shade" data-action="shade-window" aria-label="Collapse"></button>
+    </div>
+    <div class="settings">
+      <label for="top-k">Chunks per search: <output id="top-k-value"></output></label>
+      <input type="range" id="top-k" min="3" max="20" value="10">
+      <p>How many pieces of code each search returns.</p>
+
+      <label for="retries">Extra searches allowed: <output id="retries-value"></output></label>
+      <input type="range" id="retries" min="0" max="2" value="2">
+      <p>How often the assistant may search again when the evidence falls short.</p>
+    </div>
+  </section>
+</main>
+
+
+<!-- ============ Dialogs ============ -->
+
+<dialog id="repository" aria-labelledby="repository-title">
+  <form id="repository-form">
+    <h2 id="repository-title">Open a repository</h2>
+    <label for="link">GitHub link</label>
+    <input id="link" required autocomplete="off" spellcheck="false"
+           placeholder="https://github.com/owner/name">
+    <p>A new repository is downloaded and indexed on this computer first.
+       That can take a few minutes.</p>
+
+    <div id="saved-repositories">
+      <h3>Ready to open</h3>
+      <div class="list" id="repository-list"></div>
+    </div>
+
+    <div class="progress" id="repository-progress" hidden>
+      <span></span>
+      <div class="bar"><i></i></div>
+    </div>
+
+    <div class="row end">
+      <button type="button" class="button" data-action="close-dialog">Cancel</button>
+      <button class="button default">Open</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="alert" aria-labelledby="alert-title">
+  <div class="alert">
+    <img src="/static/icons/caution.svg" alt="">
+    <div>
+      <h2 id="alert-title"></h2>
+      <p id="alert-text"></p>
+      <details id="alert-details"><summary>Technical details</summary><pre></pre></details>
+    </div>
+  </div>
+  <div class="row end">
+    <button class="button" data-action="close-dialog" id="alert-cancel">Cancel</button>
+    <button class="button default" data-action="close-dialog" id="alert-ok">OK</button>
+  </div>
+</dialog>
+
+<dialog id="about" aria-labelledby="about-title">
+  <div class="alert">
+    <img src="/static/icons/evidence.svg" alt="">
+    <div>
+      <h2 id="about-title">Codebase Assistant</h2>
+      <p>Answers come from the indexed source code and cite the lines they rely
+         on. When the evidence falls short, the assistant says so instead of
+         guessing.</p>
+      <p id="about-model"></p>
+    </div>
+  </div>
+  <div class="row end">
+    <button class="button default" data-action="close-dialog">OK</button>
+  </div>
+</dialog>
+
+<script src="/static/windows.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

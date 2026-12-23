@@ -39,3 +39,6 @@ vector_store/
 
 # Evaluation runs
 /eval
+
+# Streamlit application
+/app/*

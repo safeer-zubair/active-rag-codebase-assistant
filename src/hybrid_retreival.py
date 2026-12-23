@@ -155,7 +155,8 @@ def reciprocal_rank_fusion(
     )
 
 def extract_qualified_identifiers(query: str) -> list[str]:
-    pattern = r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\b"
+    # Dotted names (Session.send) or plain names with an underscore (merge_cookies)
+    pattern = r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\b|\b\w+_\w+\b"
     return re.findall(pattern, query)
 
 def search_exact_symbol(

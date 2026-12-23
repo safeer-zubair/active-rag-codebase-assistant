@@ -73,6 +73,9 @@ ASSESSMENT_SCHEMA = {
                     },
                     "explanation": {
                         "type": "string"
+                    },
+                    "only_external_missing": {
+                        "type": "boolean"
                     }
                 },
                 "required": [
@@ -80,7 +83,8 @@ ASSESSMENT_SCHEMA = {
                     "aspect",
                     "coverage",
                     "supporting_evidence_ranks",
-                    "explanation"
+                    "explanation",
+                    "only_external_missing"
                 ],
                 "additionalProperties": False
             }
@@ -305,6 +309,9 @@ SCOPE RULES:
 - Require only what the original question asks for.
 - When the repository code hands work to an external library,
   showing that call is enough. Do not require the library's internals.
+- Set only_external_missing to true only when the evidence shows this
+  repository's own code for the aspect, and the only thing missing is code
+  inside an external library (for example urllib3 or ssl). Otherwise false.
 - Before marking something missing, check the whole of every
   evidence item for it.
 
@@ -439,6 +446,31 @@ def extract_required_aspects(original_query: str) -> list[dict]:
 
     return validated_aspects
 
+
+
+def accept_external_gaps(result):
+    """Count an aspect as covered when only external library code is missing."""
+    if not isinstance(result, dict) or not isinstance(
+        result.get("aspect_assessments"), list
+    ):
+        return result
+
+    items = [i for i in result["aspect_assessments"] if isinstance(i, dict)]
+    changed = False
+
+    for item in items:
+        only_external = item.pop("only_external_missing", False)
+        if only_external is True and item.get("coverage") == "partially_covered":
+            item["coverage"] = "covered"
+            changed = True
+
+    if changed and all(item.get("coverage") == "covered" for item in items):
+        result["is_sufficient"] = True
+        result["relevance"] = "relevant"
+        result["missing_information"] = []
+        result["refined_query"] = ""
+
+    return result
 
 
 def evaluate_evidence(
@@ -592,12 +624,6 @@ def evaluate_evidence(
     Generate a targeted refined query for incomplete aspects.
     """
 
-    result = generate_structured_response(
-        system_prompt=SYSTEM_PROMPT + PROMPT_ADDENDUM,
-        user_prompt=user_prompt,
-        schema=ASSESSMENT_SCHEMA,
-    )
-
     valid_evidence_ranks = {
         item["rank"]
         for item in evidence
@@ -606,13 +632,13 @@ def evaluate_evidence(
         and not isinstance(item.get("rank"), bool)
     }
 
-    user_prompt += candidate_block(evidence)
+    user_prompt += candidate_block(evidence, original_query)
 
     last_error = None
 
     for _ in range(2):
         result = generate_structured_response(
-            system_prompt=SYSTEM_PROMPT,
+            system_prompt=SYSTEM_PROMPT + PROMPT_ADDENDUM,
             user_prompt=user_prompt,
             schema=ASSESSMENT_SCHEMA,
         )
@@ -624,7 +650,10 @@ def evaluate_evidence(
                 if isinstance(item, dict) and item.get("coverage") == "missing":
                     item["supporting_evidence_ranks"] = []
 
-                result, flagged = apply_dependency_check(result, evidence)
+        result = accept_external_gaps(result)
+
+        # Once per reply: a second pass would find nothing and lose the names.
+        result, flagged = apply_dependency_check(result, evidence, original_query)
 
         try:
             assessment = validate_assessment(

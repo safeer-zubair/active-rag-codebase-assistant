@@ -1,0 +1,1934 @@
+{
+ "How are redirect responses processed, how is the next request built, and how is history recorded?": {
+  "status": "success",
+  "question": "How are redirect responses processed, how is the next request built, and how is history recorded?",
+  "answer": "Based on the supplied source code, redirect responses are processed, next requests are built, and history is recorded primarily through the `SessionRedirectMixin` class located in `src/requests/sessions.py`.\n\n### 1. Processing Redirect Responses\n* **Target Identification:** The process begins by calling `get_redirect_target(resp)` to inspect whether a response is a redirect and to retrieve the `\"location\"` header [src/requests/sessions.py:134-152]. The location header is re-encoded in latin1 and converted to a native string [src/requests/sessions.py:134-152].\n* **Loop and Limits:** `resolve_redirects` handles the redirection loop [src/requests/sessions.py:186-307]. It checks if the number of redirects has exceeded `max_redirects`, raising a `TooManyRedirects` exception if the limit is reached [src/requests/sessions.py:186-307]. \n* **Connection Management:** Before following a redirect, the response content is consumed to release the socket, and the response connection is closed and returned to the pool [src/requests/sessions.py:186-307].\n\n### 2. Building the Next Request\n* **Copying and URL Resolution:** A new `prepared_request` is created by copying the previous request (`req.copy()`) [src/requests/sessions.py:186-307]. Relative URLs, scheme-less URLs (starting with `//`), fragments, and URI percent-encoding are normalized and resolved against the previous response's URL [src/requests/sessions.py:186-307].\n* **Method Rebuilding:** The request method may be modified via `rebuild_method`, which turns `303 See Other` (unless `HEAD`), `302 Found` (unless `HEAD`), and `301 Moved Permanently` (if originally a `POST`) into `GET` requests [src/requests/sessions.py:370-392].\n* **Headers, Body, and Cookies:** \n  * Unless the status code is a temporary or permanent redirect, headers like `Content-Length`, `Content-Type`, and `Transfer-Encoding` along with the request body are purged [src/requests/sessions.py:186-307].\n  * The `Cookie` header is removed, and cookies are extracted from the response into a cookie jar, merged with session cookies, and prepared into the new request [src/requests/sessions.py:186-307].\n* **Proxies and Authentication:** Proxy information and authentication are rebuilt for the prepared request using `rebuild_proxies` and `rebuild_auth` [src/requests/sessions.py:186-307].\n* **Body Rewinding:** If the body is rewindable, `rewind_body(prepared_request)` is called to reset any consumed file-like object [src/requests/sessions.py:186-307].\n\n### 3. Recording History\n* **Tracking Responses:** The `resolve_redirects` method maintains a history list (`hist`) [src/requests/sessions.py:186-307]. \n* **Assigning History:** Inside the redirection loop, the current response's history is set to a copy of the accumulated history list (`resp.history = hist[:]`), and then the response itself is appended (`hist.append(resp)`) [src/requests/sessions.py:186-307]. This ensures responses are ordered from oldest to most recent.",
+  "retrieval": {
+   "required_aspects": [
+    {
+     "id": "R1",
+     "aspect": "process redirect responses",
+     "description": "Identify how redirect responses are received and handled."
+    },
+    {
+     "id": "R2",
+     "aspect": "build next request",
+     "description": "Identify how the subsequent request is constructed following a redirect."
+    },
+    {
+     "id": "R3",
+     "aspect": "record history",
+     "description": "Identify how the redirect history and request/response sequence are recorded."
+    }
+   ],
+   "answer_evidence": [
+    {
+     "chunk_id": "src/requests/sessions.py:SessionRedirectMixin.get_redirect_target:134-152",
+     "document": "Symbol: SessionRedirectMixin.get_redirect_target\n    def get_redirect_target(self, resp: Response) -> str | None:\n        \"\"\"Receives a Response. Returns a redirect URI or ``None``\"\"\"\n        # Due to the nature of how requests processes redirects this method will\n        # be called at least once upon the original response and at least twice\n        # on each subsequent redirect response (if any).\n        # If a custom mixin is used to handle this logic, it may be advantageous\n        # to cache the redirect location onto the response object as a private\n        # attribute.\n        if resp.is_redirect:\n            location = resp.headers[\"location\"]\n            # Currently the underlying http module on py3 decode headers\n            # in latin1, but empirical evidence suggests that latin1 is very\n            # rarely used with non-ASCII characters in HTTP headers.\n            # It is more likely to get UTF8 header rather than latin1.\n            # This causes incorrect handling of UTF8 encoded location headers.\n            # To solve this, we re-encode the location in latin1.\n            location = location.encode(\"latin1\")\n            return to_native_string(location, \"utf8\")\n        return None",
+     "metadata": {
+      "start_line": 134,
+      "symbol_type": "method",
+      "parent_symbol": "SessionRedirectMixin",
+      "file_type": "source_code",
+      "file_path": "src/requests/sessions.py",
+      "chunk_strategy": "python_ast",
+      "qualified_name": "SessionRedirectMixin.get_redirect_target",
+      "end_line": 152,
+      "chunk_type": "method",
+      "language": "python",
+      "symbol_name": "get_redirect_target",
+      "control_context": "[]"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_custom_redirect_mixin:2286-2328",
+     "document": "Symbol: TestRequests.test_custom_redirect_mixin\n    def test_custom_redirect_mixin(self, httpbin):\n        \"\"\"Tests a custom mixin to overwrite ``get_redirect_target``.\n\n        Ensures a subclassed ``requests.Session`` can handle a certain type of\n        malformed redirect responses.\n\n        1. original request receives a proper response: 302 redirect\n        2. following the redirect, a malformed response is given:\n            status code = HTTP 200\n            location = alternate url\n        3. the custom session catches the edge case and follows the redirect\n        \"\"\"\n        url_final = httpbin(\"html\")\n        querystring_malformed = urlencode({\"location\": url_final})\n        url_redirect_malformed = httpbin(\"response-headers?%s\" % querystring_malformed)\n        querystring_redirect = urlencode({\"url\": url_redirect_malformed})\n        url_redirect = httpbin(\"redirect-to?%s\" % querystring_redirect)\n        urls_test = [\n            url_redirect,\n            url_redirect_malformed,\n            url_final,\n        ]\n\n        class CustomRedirectSession(requests.Session):\n            def get_redirect_target(self, resp):\n                # default behavior\n                if resp.is_redirect:\n                    return resp.headers[\"location\"]\n                # edge case - check to see if 'location' is in headers anyways\n                location = resp.headers.get(\"location\")\n                if location and (location != resp.url):\n                    return location\n                return None\n\n        session = CustomRedirectSession()\n        r = session.get(urls_test[0])\n        assert len(r.history) == 2\n        assert r.status_code == 200\n        assert r.history[0].status_code == 302\n        assert r.history[0].is_redirect\n        assert r.history[1].status_code == 200\n        assert not r.history[1].is_redirect\n        assert r.url == urls_test[2]",
+     "metadata": {
+      "file_type": "source_code",
+      "language": "python",
+      "parent_symbol": "TestRequests",
+      "control_context": "[]",
+      "chunk_type": "method",
+      "end_line": 2328,
+      "symbol_name": "test_custom_redirect_mixin",
+      "qualified_name": "TestRequests.test_custom_redirect_mixin",
+      "file_path": "tests/test_requests.py",
+      "start_line": 2286,
+      "chunk_strategy": "python_ast",
+      "symbol_type": "method"
+     }
+    },
+    {
+     "chunk_id": "docs/user/quickstart.rst:481-520:doc0",
+     "document": "Section: Introduction\n-----------------------\n\nBy default Requests will perform location redirection for all verbs except\nHEAD.\n\nWe can use the ``history`` property of the Response object to track redirection.\n\nThe :attr:`Response.history <requests.Response.history>` list contains the\n:class:`Response <requests.Response>` objects that were created in order to\ncomplete the request. The list is sorted from the oldest to the most recent\nresponse.\n\nFor example, GitHub redirects all HTTP requests to HTTPS::\n\n    >>> r = requests.get('http://github.com/')\n\n    >>> r.url\n    'https://github.com/'\n\n    >>> r.status_code\n    200\n\n    >>> r.history\n    [<Response [301]>]\n\n\nIf you're using GET, OPTIONS, POST, PUT, PATCH or DELETE, you can disable\nredirection handling with the ``allow_redirects`` parameter::\n\n    >>> r = requests.get('http://github.com/', allow_redirects=False)\n\n    >>> r.status_code\n    301\n\n    >>> r.history\n    []\n\nIf you're using HEAD, you can enable redirection as well::\n\n    >>> r = requests.head('http://github.com/', allow_redirects=True)",
+     "metadata": {
+      "file_type": "documentation",
+      "file_path": "docs/user/quickstart.rst",
+      "section_title": "Introduction",
+      "chunk_strategy": "document_structure",
+      "chunk_type": "documentation",
+      "start_line": 481,
+      "section_hierarchy": "[]",
+      "language": "restructuredtext",
+      "end_line": 520
+     }
+    },
+    {
+     "chunk_id": "HISTORY.md:1473-1512:doc0",
+     "document": "Section: Introduction\n------------------\n\n-   301 and 302 redirects now change the verb to GET for all verbs, not\n    just POST, improving browser compatibility.\n-   Python 3.3.2 compatibility\n-   Always percent-encode location headers\n-   Fix connection adapter matching to be most-specific first\n-   new argument to the default connection adapter for passing a block\n    argument\n-   prevent a KeyError when there's no link headers\n\n1.2.0 (2013-03-31)\n------------------\n\n-   Fixed cookies on sessions and on requests\n-   Significantly change how hooks are dispatched - hooks now receive\n    all the arguments specified by the user when making a request so\n    hooks can make a secondary request with the same parameters. This is\n    especially necessary for authentication handler authors\n-   certifi support was removed\n-   Fixed bug where using OAuth 1 with body `signature_type` sent no\n    data\n-   Major proxy work thanks to @Lukasa including parsing of proxy\n    authentication from the proxy url\n-   Fix DigestAuth handling too many 401s\n-   Update vendored urllib3 to include SSL bug fixes\n-   Allow keyword arguments to be passed to `json.loads()` via the\n    `Response.json()` method\n-   Don't send `Content-Length` header by default on `GET` or `HEAD`\n    requests\n-   Add `elapsed` attribute to `Response` objects to time how long a\n    request took.\n-   Fix `RequestsCookieJar`\n-   Sessions and Adapters are now picklable, i.e., can be used with the\n    multiprocessing library\n-   Update charade to version 1.0.3\n\nThe change in how hooks are dispatched will likely cause a great deal of\nissues.\n",
+     "metadata": {
+      "section_hierarchy": "[]",
+      "end_line": 1512,
+      "chunk_strategy": "document_structure",
+      "section_title": "Introduction",
+      "file_path": "HISTORY.md",
+      "start_line": 1473,
+      "language": "markdown",
+      "chunk_type": "documentation",
+      "file_type": "documentation"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_redirect_history_no_self_reference:220-226",
+     "document": "Symbol: TestRequests.test_redirect_history_no_self_reference\n    def test_redirect_history_no_self_reference(self, httpbin):\n        r = requests.get(httpbin(\"redirect\", \"3\"))\n        assert r.status_code == 200\n        assert len(r.history) == 3\n        for i, resp in enumerate(r.history):\n            assert resp not in resp.history\n            assert resp.history == r.history[:i]",
+     "metadata": {
+      "chunk_strategy": "python_ast",
+      "chunk_type": "method",
+      "symbol_name": "test_redirect_history_no_self_reference",
+      "end_line": 226,
+      "qualified_name": "TestRequests.test_redirect_history_no_self_reference",
+      "symbol_type": "method",
+      "file_path": "tests/test_requests.py",
+      "language": "python",
+      "file_type": "source_code",
+      "control_context": "[]",
+      "start_line": 220,
+      "parent_symbol": "TestRequests"
+     }
+    },
+    {
+     "chunk_id": ".github/CONTRIBUTING.md:18-56:doc2",
+     "document": "Section hierarchy: Contribution Guidelines > Good Bug Reports\nSection: Good Bug Reports\n## Good Bug Reports\n\nPlease be aware of the following things when filing bug reports:\n\n1. Avoid raising duplicate issues. *Please* use the GitHub issue search feature\n   to check whether your bug report or feature request has been mentioned in\n   the past. Duplicate bug reports and feature requests are a huge maintenance\n   burden on the limited resources of the project. If it is clear from your\n   report that you would have struggled to find the original, that's ok, but\n   if searching for a selection of words in your issue title would have found\n   the duplicate then the issue will likely be closed extremely abruptly.\n2. When filing bug reports about exceptions or tracebacks, please include the\n   *complete* traceback. Partial tracebacks, or just the exception text, are\n   not helpful. Issues that do not contain complete tracebacks may be closed\n   without warning.\n3. Make sure you provide a suitable amount of information to work with. This\n   means you should provide:\n\n   - Guidance on **how to reproduce the issue**. Ideally, this should be a\n     *small* code sample that can be run immediately by the maintainers.\n     Failing that, let us know what you're doing, how often it happens, what\n     environment you're using, etc. Be thorough: it prevents us needing to ask\n     further questions.\n   - Tell us **what you expected to happen**. When we run your example code,\n     what are we expecting to happen? What does \"success\" look like for your\n     code?\n   - Tell us **what actually happens**. It's not helpful for you to say \"it\n     doesn't work\" or \"it fails\". Tell us *how* it fails: do you get an\n     exception? A hang? A non-200 status code? How was the actual result\n     different from your expected result?\n   - Tell us **what version of Requests you're using**, and\n     **how you installed it**. Different versions of Requests behave\n     differently and have different bugs, and some distributors of Requests\n     ship patches on top of the code we supply.\n\n   If you do not provide all of these things, it will take us much longer to\n   fix your problem. If we ask you to clarify these and you never respond, we\n   will close your issue without fixing it.\n",
+     "metadata": {
+      "file_type": "documentation",
+      "start_line": 18,
+      "file_path": ".github/CONTRIBUTING.md",
+      "language": "markdown",
+      "chunk_type": "documentation",
+      "end_line": 56,
+      "section_hierarchy": "[\"Contribution Guidelines\", \"Good Bug Reports\"]",
+      "chunk_strategy": "document_structure",
+      "section_title": "Good Bug Reports"
+     }
+    },
+    {
+     "chunk_id": "src/requests/sessions.py:SessionRedirectMixin.resolve_redirects:186-307",
+     "document": "Symbol: SessionRedirectMixin.resolve_redirects\n    def resolve_redirects(\n        self,\n        resp: Response,\n        req: PreparedRequest,\n        stream: bool = False,\n        timeout: _t.TimeoutType = None,\n        verify: _t.VerifyType = True,\n        cert: _t.CertType = None,\n        proxies: dict[str, str] | None = None,\n        yield_requests: bool = False,\n        **adapter_kwargs: Any,\n    ) -> Generator[Response, None, None]:\n        \"\"\"Receives a Response. Returns a generator of Responses or Requests.\"\"\"\n\n        hist: list[Response] = []  # keep track of history\n\n        url = self.get_redirect_target(resp)\n        previous_fragment = urlparse(req.url).fragment\n        while url:\n            prepared_request = req.copy()\n\n            # Update history and keep track of redirects.\n            resp.history = hist[:]\n            hist.append(resp)\n\n            try:\n                resp.content  # Consume socket so it can be released\n            except (ChunkedEncodingError, ContentDecodingError, RuntimeError):\n                resp.raw.read(decode_content=False)\n\n            if len(resp.history) >= self.max_redirects:\n                raise TooManyRedirects(\n                    f\"Exceeded {self.max_redirects} redirects.\", response=resp\n                )\n\n            # Release the connection back into the pool.\n            resp.close()\n\n            # Handle redirection without scheme (see: RFC 1808 Section 4)\n            if url.startswith(\"//\"):\n                parsed_rurl = urlparse(resp.url)\n                url = \":\".join([to_native_string(parsed_rurl.scheme), url])\n\n            # Normalize url case and attach previous fragment if needed (RFC 7231 7.1.2)\n            parsed = urlparse(url)\n            if parsed.fragment == \"\" and previous_fragment:\n                parsed = parsed._replace(fragment=previous_fragment)\n            elif parsed.fragment:\n                previous_fragment = parsed.fragment\n            url = parsed.geturl()\n\n            # Facilitate relative 'location' headers, as allowed by RFC 7231.\n            # (e.g. '/path/to/resource' instead of 'http://domain.tld/path/to/resource')\n            # Compliant with RFC3986, we percent encode the url.\n            if not parsed.netloc:\n                url = urljoin(resp.url, requote_uri(url))\n            else:\n                url = requote_uri(url)\n\n            prepared_request.url = to_native_string(url)\n\n            self.rebuild_method(prepared_request, resp)\n\n            # https://github.com/psf/requests/issues/1084\n            if resp.status_code not in (\n                codes.temporary_redirect,\n                codes.permanent_redirect,\n            ):\n                # https://github.com/psf/requests/issues/3490\n                purged_headers = (\"Content-Length\", \"Content-Type\", \"Transfer-Encoding\")\n                for header in purged_headers:\n                    prepared_request.headers.pop(header, None)\n                prepared_request.body = None\n\n            headers = prepared_request.headers\n            headers.pop(\"Cookie\", None)\n\n            # Extract any cookies sent on the response to the cookiejar\n            # in the new request. Because we've mutated our copied prepared\n            # request, use the old one that we haven't yet touched.\n            cookie_jar = cast(\"CookieJar\", prepared_request._cookies)\n            extract_cookies_to_jar(cookie_jar, req, resp.raw)\n            merge_cookies(cookie_jar, self.cookies)\n            prepared_request.prepare_cookies(cookie_jar)\n\n            # Rebuild auth and proxy information.\n            proxies = self.rebuild_proxies(prepared_request, proxies)\n            self.rebuild_auth(prepared_request, resp)\n\n            # A failed tell() sets `_body_position` to `object()`. This non-None\n            # value ensures `rewindable` will be True, allowing us to raise an\n            # UnrewindableBodyError, instead of hanging the connection.\n            rewindable = prepared_request._body_position is not None and (\n                \"Content-Length\" in headers or \"Transfer-Encoding\" in headers\n            )\n\n            # Attempt to rewind consumed file-like object.\n            if rewindable:\n                rewind_body(prepared_request)\n\n            # Override the original request.\n            req = prepared_request\n\n            if yield_requests:\n                yield req  # type: ignore[misc]  # Internal use only, returns PreparedRequest\n            else:\n                resp = self.send(\n                    req,\n                    stream=stream,\n                    timeout=timeout,\n                    verify=verify,\n                    cert=cert,\n                    proxies=proxies,\n                    allow_redirects=False,\n                    **adapter_kwargs,\n                )\n\n                extract_cookies_to_jar(self.cookies, prepared_request, resp.raw)\n\n                # extract redirect url, if any, for the next loop\n                url = self.get_redirect_target(resp)\n                yield resp",
+     "metadata": {
+      "chunk_strategy": "python_ast",
+      "file_type": "source_code",
+      "symbol_name": "resolve_redirects",
+      "parent_symbol": "SessionRedirectMixin",
+      "symbol_type": "method",
+      "language": "python",
+      "end_line": 307,
+      "start_line": 186,
+      "chunk_type": "method",
+      "control_context": "[]",
+      "file_path": "src/requests/sessions.py",
+      "qualified_name": "SessionRedirectMixin.resolve_redirects"
+     }
+    },
+    {
+     "chunk_id": "docs/user/quickstart.rst:1-40:doc0",
+     "document": "Section: Introduction\n.. _quickstart:\n\nQuickstart\n==========\n\n.. module:: requests.models\n\nEager to get started? This page gives a good introduction in how to get started\nwith Requests.\n\nFirst, make sure that:\n\n* Requests is :ref:`installed <install>`\n* Requests is :ref:`up-to-date <updates>`\n\n\nLet's get started with some simple examples.\n\n\nMake a Request\n--------------\n\nMaking a request with Requests is very simple.\n\nBegin by importing the Requests module::\n\n    >>> import requests\n\nNow, let's try to get a webpage. For this example, let's get GitHub's public\ntimeline::\n\n    >>> r = requests.get('https://api.github.com/events')\n\nNow, we have a :class:`Response <requests.Response>` object called ``r``. We can\nget all the information we need from this object.\n\nRequests' simple API means that all forms of HTTP request are as obvious. For\nexample, this is how you make an HTTP POST request::\n\n    >>> r = requests.post('https://httpbin.org/post', data={'key': 'value'})",
+     "metadata": {
+      "file_path": "docs/user/quickstart.rst",
+      "chunk_strategy": "document_structure",
+      "section_title": "Introduction",
+      "language": "restructuredtext",
+      "chunk_type": "documentation",
+      "start_line": 1,
+      "file_type": "documentation",
+      "end_line": 40,
+      "section_hierarchy": "[]"
+     }
+    },
+    {
+     "chunk_id": ".github/SECURITY.md:24-30:doc1",
+     "document": "Section hierarchy: Vulnerability Disclosure > Process\nSection: Process\n## Process\n\nThis following information discusses the process the requests project\nfollows in response to vulnerability disclosures. If you are disclosing\na vulnerability, this section of the documentation lets you know how we\nwill respond to your disclosure.\n",
+     "metadata": {
+      "file_type": "documentation",
+      "section_hierarchy": "[\"Vulnerability Disclosure\", \"Process\"]",
+      "file_path": ".github/SECURITY.md",
+      "language": "markdown",
+      "start_line": 24,
+      "end_line": 30,
+      "section_title": "Process",
+      "chunk_strategy": "document_structure",
+      "chunk_type": "documentation"
+     }
+    },
+    {
+     "chunk_id": "src/requests/sessions.py:SessionRedirectMixin.rebuild_method:370-392",
+     "document": "Symbol: SessionRedirectMixin.rebuild_method\n    def rebuild_method(\n        self, prepared_request: PreparedRequest, response: Response\n    ) -> None:\n        \"\"\"When being redirected we may want to change the method of the request\n        based on certain specs or browser behavior.\n        \"\"\"\n        method = prepared_request.method\n\n        # https://tools.ietf.org/html/rfc7231#section-6.4.4\n        if response.status_code == codes.see_other and method != \"HEAD\":\n            method = \"GET\"\n\n        # Do what the browsers do, despite standards...\n        # First, turn 302s into GETs.\n        if response.status_code == codes.found and method != \"HEAD\":\n            method = \"GET\"\n\n        # Second, if a POST is responded to with a 301, turn it into a GET.\n        # This bizarre behaviour is explained in Issue 1704.\n        if response.status_code == codes.moved and method == \"POST\":\n            method = \"GET\"\n\n        prepared_request.method = method",
+     "metadata": {
+      "language": "python",
+      "parent_symbol": "SessionRedirectMixin",
+      "symbol_name": "rebuild_method",
+      "control_context": "[]",
+      "chunk_type": "method",
+      "file_path": "src/requests/sessions.py",
+      "chunk_strategy": "python_ast",
+      "file_type": "source_code",
+      "start_line": 370,
+      "qualified_name": "SessionRedirectMixin.rebuild_method",
+      "symbol_type": "method",
+      "end_line": 392
+     }
+    }
+   ],
+   "final_assessment": {
+    "is_sufficient": true,
+    "relevance": "relevant",
+    "reason": "The retrieved evidence comprehensively covers all requested aspects regarding redirect responses, how next requests are built, and how history is recorded via SessionRedirectMixin methods in requests/sessions.py.",
+    "required_aspects": [
+     {
+      "id": "R1",
+      "aspect": "process redirect responses",
+      "description": "Identify how redirect responses are received and handled."
+     },
+     {
+      "id": "R2",
+      "aspect": "build next request",
+      "description": "Identify how the subsequent request is constructed following a redirect."
+     },
+     {
+      "id": "R3",
+      "aspect": "record history",
+      "description": "Identify how the redirect history and request/response sequence are recorded."
+     }
+    ],
+    "aspect_assessments": [
+     {
+      "aspect_id": "R1",
+      "aspect": "process redirect responses",
+      "coverage": "covered",
+      "supporting_evidence_ranks": [
+       1,
+       7
+      ],
+      "explanation": "Evidence 1 and 7 (SessionRedirectMixin.get_redirect_target and resolve_redirects) clearly show how redirect targets are extracted and how responses are processed in a loop."
+     },
+     {
+      "aspect_id": "R2",
+      "aspect": "build next request",
+      "coverage": "covered",
+      "supporting_evidence_ranks": [
+       7,
+       10
+      ],
+      "explanation": "Evidence 7 and 10 detail copying the request, normalizing URLs, rebuilding methods, purging headers, updating cookies, and handling auth/proxies for the subsequent request."
+     },
+     {
+      "aspect_id": "R3",
+      "aspect": "record history",
+      "coverage": "covered",
+      "supporting_evidence_ranks": [
+       7
+      ],
+      "explanation": "Evidence 7 shows how the history list is maintained and appended with past responses (resp.history = hist[:] and hist.append(resp))."
+     }
+    ],
+    "missing_information": [],
+    "refined_query": ""
+   },
+   "retrieval_attempts": [
+    {
+     "attempt": 1,
+     "search_query": "How are redirect responses processed, how is the next request built, and how is history recorded?",
+     "retrieved_count": 10,
+     "total_unique_evidence": 10,
+     "llm_assessment": {
+      "is_sufficient": true,
+      "relevance": "relevant",
+      "reason": "The retrieved evidence comprehensively covers all requested aspects regarding redirect responses, how next requests are built, and how history is recorded via SessionRedirectMixin methods in requests/sessions.py.",
+      "required_aspects": [
+       {
+        "id": "R1",
+        "aspect": "process redirect responses",
+        "description": "Identify how redirect responses are received and handled."
+       },
+       {
+        "id": "R2",
+        "aspect": "build next request",
+        "description": "Identify how the subsequent request is constructed following a redirect."
+       },
+       {
+        "id": "R3",
+        "aspect": "record history",
+        "description": "Identify how the redirect history and request/response sequence are recorded."
+       }
+      ],
+      "aspect_assessments": [
+       {
+        "aspect_id": "R1",
+        "aspect": "process redirect responses",
+        "coverage": "covered",
+        "supporting_evidence_ranks": [
+         1,
+         7
+        ],
+        "explanation": "Evidence 1 and 7 (SessionRedirectMixin.get_redirect_target and resolve_redirects) clearly show how redirect targets are extracted and how responses are processed in a loop."
+       },
+       {
+        "aspect_id": "R2",
+        "aspect": "build next request",
+        "coverage": "covered",
+        "supporting_evidence_ranks": [
+         7,
+         10
+        ],
+        "explanation": "Evidence 7 and 10 detail copying the request, normalizing URLs, rebuilding methods, purging headers, updating cookies, and handling auth/proxies for the subsequent request."
+       },
+       {
+        "aspect_id": "R3",
+        "aspect": "record history",
+        "coverage": "covered",
+        "supporting_evidence_ranks": [
+         7
+        ],
+        "explanation": "Evidence 7 shows how the history list is maintained and appended with past responses (resp.history = hist[:] and hist.append(resp))."
+       }
+      ],
+      "missing_information": [],
+      "refined_query": ""
+     }
+    }
+   ],
+   "total_attempts": 1,
+   "is_sufficient": true
+  }
+ },
+ "How are response hooks run after a response arrives?": {
+  "status": "success",
+  "question": "How are response hooks run after a response arrives?",
+  "answer": "Response hooks are run inside the `Session.send()` method after the connection adapter sends the request and receives a response [src/requests/sessions.py:752-829]. \n\nHere is how the implementation works:\n\n1. **Triggering the Dispatch**: In `src/requests/sessions.py`, `Session.send()` retrieves the hooks from the prepared request (`hooks = request.hooks`) [src/requests/sessions.py:752-829]. After the connection adapter receives the response (`r = adapter.send(request, **kwargs)`), `Session.send()` calls `dispatch_hook(\"response\", hooks, r, **kwargs)` [src/requests/sessions.py:752-829].\n2. **Iterating and Executing Hooks**: The `dispatch_hook` function (located in `src/requests/hooks.py`) handles the execution [src/requests/hooks.py:32-48]. It looks up the `\"response\"` key in the hooks dictionary [src/requests/hooks.py:32-48]. If a hook or list of hooks is found, it ensures it is treated as an iterable [src/requests/hooks.py:32-48]. It then iterates through each hook, calling it with the response object and any keyword arguments (`hook(hook_data, **kwargs)`) [src/requests/hooks.py:32-48].\n3. **Updating Response Data**: If a hook function returns a value (not `None`), that returned value replaces the current response data (`hook_data = _hook_data`) before passing it to subsequent hooks or returning the final response object [src/requests/hooks.py:32-48].",
+  "retrieval": {
+   "required_aspects": [
+    {
+     "id": "R1",
+     "aspect": "response hook triggering",
+     "description": "Identify where response hooks are initially invoked after a response arrives."
+    },
+    {
+     "id": "R2",
+     "aspect": "response hook execution flow",
+     "description": "Show the sequential steps or mechanism by which response hooks are processed and executed."
+    }
+   ],
+   "answer_evidence": [
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_session_hooks_are_used_with_no_request_hooks:1200-1209",
+     "document": "Symbol: TestRequests.test_session_hooks_are_used_with_no_request_hooks\n    def test_session_hooks_are_used_with_no_request_hooks(self, httpbin):\n        def hook(*args, **kwargs):\n            pass\n\n        s = requests.Session()\n        s.hooks[\"response\"].append(hook)\n        r = requests.Request(\"GET\", httpbin())\n        prep = s.prepare_request(r)\n        assert prep.hooks[\"response\"] != []\n        assert prep.hooks[\"response\"] == [hook]",
+     "metadata": {
+      "language": "python",
+      "symbol_type": "method",
+      "file_type": "source_code",
+      "parent_symbol": "TestRequests",
+      "chunk_type": "method",
+      "control_context": "[]",
+      "chunk_strategy": "python_ast",
+      "file_path": "tests/test_requests.py",
+      "qualified_name": "TestRequests.test_session_hooks_are_used_with_no_request_hooks",
+      "end_line": 1209,
+      "start_line": 1200,
+      "symbol_name": "test_session_hooks_are_used_with_no_request_hooks"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_session_hooks_are_overridden_by_request_hooks:1211-1223",
+     "document": "Symbol: TestRequests.test_session_hooks_are_overridden_by_request_hooks\n    def test_session_hooks_are_overridden_by_request_hooks(self, httpbin):\n        def hook1(*args, **kwargs):\n            pass\n\n        def hook2(*args, **kwargs):\n            pass\n\n        assert hook1 is not hook2\n        s = requests.Session()\n        s.hooks[\"response\"].append(hook2)\n        r = requests.Request(\"GET\", httpbin(), hooks={\"response\": [hook1]})\n        prep = s.prepare_request(r)\n        assert prep.hooks[\"response\"] == [hook1]",
+     "metadata": {
+      "qualified_name": "TestRequests.test_session_hooks_are_overridden_by_request_hooks",
+      "language": "python",
+      "file_type": "source_code",
+      "file_path": "tests/test_requests.py",
+      "symbol_type": "method",
+      "parent_symbol": "TestRequests",
+      "control_context": "[]",
+      "symbol_name": "test_session_hooks_are_overridden_by_request_hooks",
+      "chunk_strategy": "python_ast",
+      "start_line": 1211,
+      "chunk_type": "method",
+      "end_line": 1223
+     }
+    },
+    {
+     "chunk_id": "src/requests/hooks.py:module:1-22",
+     "document": "\"\"\"\nrequests.hooks\n~~~~~~~~~~~~~~\n\nThis module provides the capabilities for the Requests hooks system.\n\nAvailable hooks:\n\n``response``:\n    The response generated from a Request.\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom collections.abc import Callable, Iterable\nfrom typing import TYPE_CHECKING, Any\n\nif TYPE_CHECKING:\n    from . import _types as _t\n    from .models import Response\n\nHOOKS: list[str] = [\"response\"]",
+     "metadata": {
+      "end_line": 22,
+      "file_type": "source_code",
+      "symbol_type": "module",
+      "symbol_name": "__module__",
+      "chunk_type": "module",
+      "chunk_strategy": "python_ast",
+      "language": "python",
+      "file_path": "src/requests/hooks.py",
+      "start_line": 1
+     }
+    },
+    {
+     "chunk_id": "docs/user/advanced.rst:449-488:doc0",
+     "document": "Section: Introduction\nYour callback function must handle its own exceptions. Any unhandled exception won't be passed silently and thus should be handled by the code calling Requests.\n\nIf the callback function returns a value, it is assumed that it is to\nreplace the data that was passed in. If the function doesn't return\nanything, nothing else is affected.\n\n::\n\n    def record_hook(r, *args, **kwargs):\n        r.hook_called = True\n        return r\n\nLet's print some request method arguments at runtime::\n\n    >>> requests.get('https://httpbin.org/', hooks={'response': print_url})\n    https://httpbin.org/\n    <Response [200]>\n\nYou can add multiple hooks to a single request.  Let's call two hooks at once::\n\n    >>> r = requests.get('https://httpbin.org/', hooks={'response': [print_url, record_hook]})\n    https://httpbin.org/\n    >>> r.hook_called\n    True\n\nYou can also add hooks to a ``Session`` instance.  Any hooks you add will then\nbe called on every request made to the session.  For example::\n\n   >>> s = requests.Session()\n   >>> s.hooks['response'].append(print_url)\n   >>> s.get('https://httpbin.org/')\n    https://httpbin.org/\n    <Response [200]>\n\nA ``Session`` can have multiple hooks, which will be called in the order\nthey are added.\n\n.. _custom-auth:\n\nCustom Authentication",
+     "metadata": {
+      "section_title": "Introduction",
+      "section_hierarchy": "[]",
+      "language": "restructuredtext",
+      "end_line": 488,
+      "chunk_type": "documentation",
+      "start_line": 449,
+      "file_type": "documentation",
+      "file_path": "docs/user/advanced.rst",
+      "chunk_strategy": "document_structure"
+     }
+    },
+    {
+     "chunk_id": "tests/test_hooks.py:test_hooks:10-18",
+     "document": "Symbol: test_hooks\n@pytest.mark.parametrize(\n    \"hooks_list, result\",\n    (\n        (hook, \"ata\"),\n        ([hook, lambda x: None, hook], \"ta\"),\n    ),\n)\ndef test_hooks(hooks_list, result):\n    assert hooks.dispatch_hook(\"response\", {\"response\": hooks_list}, \"Data\") == result",
+     "metadata": {
+      "chunk_strategy": "python_ast",
+      "file_path": "tests/test_hooks.py",
+      "qualified_name": "test_hooks",
+      "file_type": "source_code",
+      "language": "python",
+      "symbol_name": "test_hooks",
+      "symbol_type": "function",
+      "end_line": 18,
+      "start_line": 10,
+      "chunk_type": "function",
+      "control_context": "[]"
+     }
+    },
+    {
+     "chunk_id": "tests/test_hooks.py:test_default_hooks:21-22",
+     "document": "Symbol: test_default_hooks\ndef test_default_hooks():\n    assert hooks.default_hooks() == {\"response\": []}",
+     "metadata": {
+      "symbol_name": "test_default_hooks",
+      "symbol_type": "function",
+      "chunk_strategy": "python_ast",
+      "file_type": "source_code",
+      "language": "python",
+      "control_context": "[]",
+      "start_line": 21,
+      "chunk_type": "function",
+      "file_path": "tests/test_hooks.py",
+      "end_line": 22,
+      "qualified_name": "test_default_hooks"
+     }
+    },
+    {
+     "chunk_id": "HISTORY.md:1473-1512:doc0",
+     "document": "Section: Introduction\n------------------\n\n-   301 and 302 redirects now change the verb to GET for all verbs, not\n    just POST, improving browser compatibility.\n-   Python 3.3.2 compatibility\n-   Always percent-encode location headers\n-   Fix connection adapter matching to be most-specific first\n-   new argument to the default connection adapter for passing a block\n    argument\n-   prevent a KeyError when there's no link headers\n\n1.2.0 (2013-03-31)\n------------------\n\n-   Fixed cookies on sessions and on requests\n-   Significantly change how hooks are dispatched - hooks now receive\n    all the arguments specified by the user when making a request so\n    hooks can make a secondary request with the same parameters. This is\n    especially necessary for authentication handler authors\n-   certifi support was removed\n-   Fixed bug where using OAuth 1 with body `signature_type` sent no\n    data\n-   Major proxy work thanks to @Lukasa including parsing of proxy\n    authentication from the proxy url\n-   Fix DigestAuth handling too many 401s\n-   Update vendored urllib3 to include SSL bug fixes\n-   Allow keyword arguments to be passed to `json.loads()` via the\n    `Response.json()` method\n-   Don't send `Content-Length` header by default on `GET` or `HEAD`\n    requests\n-   Add `elapsed` attribute to `Response` objects to time how long a\n    request took.\n-   Fix `RequestsCookieJar`\n-   Sessions and Adapters are now picklable, i.e., can be used with the\n    multiprocessing library\n-   Update charade to version 1.0.3\n\nThe change in how hooks are dispatched will likely cause a great deal of\nissues.\n",
+     "metadata": {
+      "section_title": "Introduction",
+      "end_line": 1512,
+      "file_type": "documentation",
+      "start_line": 1473,
+      "file_path": "HISTORY.md",
+      "chunk_strategy": "document_structure",
+      "language": "markdown",
+      "section_hierarchy": "[]",
+      "chunk_type": "documentation"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_hook_receives_request_arguments:1190-1198",
+     "document": "Symbol: TestRequests.test_hook_receives_request_arguments\n    def test_hook_receives_request_arguments(self, httpbin):\n        def hook(resp, **kwargs):\n            assert resp is not None\n            assert kwargs != {}\n\n        s = requests.Session()\n        r = requests.Request(\"GET\", httpbin(), hooks={\"response\": hook})\n        prep = s.prepare_request(r)\n        s.send(prep)",
+     "metadata": {
+      "symbol_name": "test_hook_receives_request_arguments",
+      "qualified_name": "TestRequests.test_hook_receives_request_arguments",
+      "parent_symbol": "TestRequests",
+      "end_line": 1198,
+      "chunk_strategy": "python_ast",
+      "control_context": "[]",
+      "chunk_type": "method",
+      "start_line": 1190,
+      "file_path": "tests/test_requests.py",
+      "symbol_type": "method",
+      "file_type": "source_code",
+      "language": "python"
+     }
+    },
+    {
+     "chunk_id": "tests/test_testserver.py:TestTestServer.test_requests_after_timeout_are_not_received:117-128",
+     "document": "Symbol: TestTestServer.test_requests_after_timeout_are_not_received\n    def test_requests_after_timeout_are_not_received(self):\n        \"\"\"the basic response handler times out when receiving requests\"\"\"\n        server = Server.basic_response_server(request_timeout=1)\n\n        with server as address:\n            sock = socket.socket()\n            sock.connect(address)\n            time.sleep(1.5)\n            sock.sendall(b\"hehehe, not received\")\n            sock.close()\n\n        assert server.handler_results[0] == b\"\"",
+     "metadata": {
+      "symbol_name": "test_requests_after_timeout_are_not_received",
+      "start_line": 117,
+      "end_line": 128,
+      "file_type": "source_code",
+      "control_context": "[]",
+      "chunk_strategy": "python_ast",
+      "parent_symbol": "TestTestServer",
+      "chunk_type": "method",
+      "symbol_type": "method",
+      "file_path": "tests/test_testserver.py",
+      "language": "python",
+      "qualified_name": "TestTestServer.test_requests_after_timeout_are_not_received"
+     }
+    },
+    {
+     "chunk_id": "docs/user/advanced.rst:417-456:doc0",
+     "document": "Section: Introduction\n             will be set to the number of *bytes* in the file. Errors may occur\n             if you open the file in *text mode*.\n\n\n.. _event-hooks:\n\nEvent Hooks\n-----------\n\nRequests has a hook system that you can use to manipulate portions of\nthe request process, or signal event handling.\n\nAvailable hooks:\n\n``response``:\n    The response generated from a Request.\n\n\nYou can assign a hook function on a per-request basis by passing a\n``{hook_name: callback_function}`` dictionary to the ``hooks`` request\nparameter::\n\n    hooks={'response': print_url}\n\nThat ``callback_function`` will receive a chunk of data as its first\nargument.\n\n::\n\n    def print_url(r, *args, **kwargs):\n        print(r.url)\n\nYour callback function must handle its own exceptions. Any unhandled exception won't be passed silently and thus should be handled by the code calling Requests.\n\nIf the callback function returns a value, it is assumed that it is to\nreplace the data that was passed in. If the function doesn't return\nanything, nothing else is affected.\n\n::\n",
+     "metadata": {
+      "file_type": "documentation",
+      "section_hierarchy": "[]",
+      "chunk_strategy": "document_structure",
+      "section_title": "Introduction",
+      "end_line": 456,
+      "chunk_type": "documentation",
+      "language": "restructuredtext",
+      "start_line": 417,
+      "file_path": "docs/user/advanced.rst"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_session_hooks_are_used_with_no_request_hooks.hook:1201-1202",
+     "document": "Symbol: TestRequests.test_session_hooks_are_used_with_no_request_hooks.hook\n        def hook(*args, **kwargs):\n            pass",
+     "metadata": {
+      "end_line": 1202,
+      "file_type": "source_code",
+      "symbol_type": "nested_function",
+      "language": "python",
+      "symbol_name": "hook",
+      "parent_symbol": "TestRequests.test_session_hooks_are_used_with_no_request_hooks",
+      "file_path": "tests/test_requests.py",
+      "start_line": 1201,
+      "control_context": "[]",
+      "chunk_type": "nested_function",
+      "chunk_strategy": "python_ast",
+      "qualified_name": "TestRequests.test_session_hooks_are_used_with_no_request_hooks.hook"
+     }
+    },
+    {
+     "chunk_id": "src/requests/sessions.py:Session.request:557-653",
+     "document": "Symbol: Session.request\n    def request(\n        self,\n        method: str,\n        url: _t.UriType,\n        params: _t.ParamsType = None,\n        data: _t.DataType = None,\n        headers: _t.HeadersType = None,\n        cookies: RequestsCookieJar | CookieJar | dict[str, str] | None = None,\n        files: _t.FilesType = None,\n        auth: _t.AuthType = None,\n        timeout: _t.TimeoutType = None,\n        allow_redirects: bool = True,\n        proxies: dict[str, str] | None = None,\n        hooks: _t.HooksInputType | None = None,\n        stream: bool | None = None,\n        verify: _t.VerifyType | None = None,\n        cert: _t.CertType = None,\n        json: _t.JsonType = None,\n    ) -> Response:\n        \"\"\"Constructs a :class:`Request <Request>`, prepares it and sends it.\n        Returns :class:`Response <Response>` object.\n\n        :param method: method for the new :class:`Request` object.\n        :param url: URL for the new :class:`Request` object.\n        :param params: (optional) Dictionary or bytes to be sent in the query\n            string for the :class:`Request`.\n        :param data: (optional) Dictionary, list of tuples, bytes, or file-like\n            object to send in the body of the :class:`Request`.\n        :param json: (optional) json to send in the body of the\n            :class:`Request`.\n        :param headers: (optional) Dictionary of HTTP Headers to send with the\n            :class:`Request`.\n        :param cookies: (optional) Dict or CookieJar object to send with the\n            :class:`Request`.\n        :param files: (optional) Dictionary of ``'filename': file-like-objects``\n            for multipart encoding upload.\n        :param auth: (optional) Auth tuple or callable to enable\n            Basic/Digest/Custom HTTP Auth.\n        :param timeout: (optional) How many seconds to wait for the server to send\n            data before giving up, as a float, or a :ref:`(connect timeout,\n            read timeout) <timeouts>` tuple.\n        :type timeout: float or tuple\n        :param allow_redirects: (optional) Set to True by default.\n        :type allow_redirects: bool\n        :param proxies: (optional) Dictionary mapping protocol or protocol and\n            hostname to the URL of the proxy.\n        :param hooks: (optional) Dictionary mapping hook name to one event or\n            list of events, event must be callable.\n        :param stream: (optional) whether to immediately download the response\n            content. Defaults to ``False``.\n        :param verify: (optional) Either a boolean, in which case it controls whether we verify\n            the server's TLS certificate, or a string, in which case it must be a path\n            to a CA bundle to use. Defaults to ``True``. When set to\n            ``False``, requests will accept any TLS certificate presented by\n            the server, and will ignore hostname mismatches and/or expired\n            certificates, which will make your application vulnerable to\n            man-in-the-middle (MitM) attacks. Setting verify to ``False``\n            may be useful during local development or testing.\n        :param cert: (optional) if String, path to ssl client cert file (.pem).\n            If Tuple, ('cert', 'key') pair.\n        :rtype: requests.Response\n        \"\"\"\n        if isinstance(url, bytes):\n            url = url.decode(\"utf-8\")\n\n        # Create the Request.\n        req = Request(\n            method=method.upper(),\n            url=url,\n            headers=headers,\n            files=files,\n            data=data or {},\n            json=json,\n            params=params or {},\n            auth=auth,\n            cookies=cookies,\n            hooks=hooks,\n        )\n        prep = self.prepare_request(req)\n\n        assert _is_prepared(prep)\n\n        proxies = proxies or {}\n\n        settings = self.merge_environment_settings(\n            prep.url, proxies, stream, verify, cert\n        )\n\n        # Send the request.\n        send_kwargs = {\n            \"timeout\": timeout,\n            \"allow_redirects\": allow_redirects,\n        }\n        send_kwargs.update(settings)\n        resp = self.send(prep, **send_kwargs)\n\n        return resp",
+     "metadata": {
+      "file_type": "source_code",
+      "end_line": 653,
+      "file_path": "src/requests/sessions.py",
+      "parent_symbol": "Session",
+      "language": "python",
+      "symbol_name": "request",
+      "chunk_strategy": "python_ast",
+      "control_context": "[]",
+      "chunk_type": "method",
+      "symbol_type": "method",
+      "qualified_name": "Session.request",
+      "start_line": 557
+     }
+    },
+    {
+     "chunk_id": "pyproject.toml:91-102:config9_0",
+     "document": "Section hierarchy: toml\nSection: toml block 10\n[tool.ruff.lint]\nselect = [\n    \"E\",      # pycodestyle errors\n    \"W\",      # pycodestyle warnings\n    \"F\",      # pyflakes\n    \"I\",      # isort\n    \"UP\",     # pyupgrade\n    \"T10\",    # flake8-debugger (replaces debug-statements hook)\n]\nignore = [\"E203\", \"E501\", \"UP031\"]\nper-file-ignores = {\"src/requests/__init__.py\" = [\"E402\", \"F401\"], \"src/requests/compat.py\" = [\"E402\", \"F401\"], \"tests/compat.py\" = [\"F401\"]}\n",
+     "metadata": {
+      "chunk_strategy": "configuration_structure",
+      "chunk_type": "configuration",
+      "section_title": "toml block 10",
+      "start_line": 91,
+      "end_line": 102,
+      "section_hierarchy": "[\"toml\"]",
+      "file_type": "configuration",
+      "language": "toml",
+      "file_path": "pyproject.toml"
+     }
+    },
+    {
+     "chunk_id": "src/requests/hooks.py:dispatch_hook:32-48",
+     "document": "Symbol: dispatch_hook\ndef dispatch_hook(\n    key: str,\n    hooks: _t.HooksInputType | None,\n    hook_data: Response,\n    **kwargs: Any,\n) -> Response:\n    \"\"\"Dispatches a hook dictionary on a given piece of data.\"\"\"\n    hooks_dict = hooks or {}\n    hook_list: Iterable[_t.HookType] | _t.HookType | None = hooks_dict.get(key)\n    if hook_list:\n        if isinstance(hook_list, Callable):\n            hook_list = [hook_list]\n        for hook in hook_list:\n            _hook_data = hook(hook_data, **kwargs)\n            if _hook_data is not None:\n                hook_data = _hook_data\n    return hook_data",
+     "metadata": {
+      "end_line": 48,
+      "chunk_type": "function",
+      "control_context": "[]",
+      "language": "python",
+      "start_line": 32,
+      "chunk_strategy": "python_ast",
+      "symbol_name": "dispatch_hook",
+      "qualified_name": "dispatch_hook",
+      "file_path": "src/requests/hooks.py",
+      "symbol_type": "function",
+      "file_type": "source_code"
+     }
+    },
+    {
+     "chunk_id": "docs/user/advanced.rst:129-168:doc0",
+     "document": "Section: Introduction\n\n    from requests import Request, Session\n\n    s = Session()\n\n    req = Request('POST', url, data=data, headers=headers)\n    prepped = req.prepare()\n\n    # do something with prepped.body\n    prepped.body = 'No, I want exactly this as the body.'\n\n    # do something with prepped.headers\n    del prepped.headers['Content-Type']\n\n    resp = s.send(prepped,\n        stream=stream,\n        verify=verify,\n        proxies=proxies,\n        cert=cert,\n        timeout=timeout\n    )\n\n    print(resp.status_code)\n\nSince you are not doing anything special with the ``Request`` object, you\nprepare it immediately and modify the ``PreparedRequest`` object. You then\nsend that with the other parameters you would have sent to ``requests.*`` or\n``Session.*``.\n\nHowever, the above code will lose some of the advantages of having a Requests\n:class:`Session <requests.Session>` object. In particular,\n:class:`Session <requests.Session>`-level state such as cookies will\nnot get applied to your request. To get a\n:class:`PreparedRequest <requests.PreparedRequest>` with that state\napplied, replace the call to :meth:`Request.prepare()\n<requests.Request.prepare>` with a call to\n:meth:`Session.prepare_request() <requests.Session.prepare_request>`, like this::\n\n    from requests import Request, Session\n",
+     "metadata": {
+      "chunk_type": "documentation",
+      "start_line": 129,
+      "section_hierarchy": "[]",
+      "end_line": 168,
+      "chunk_strategy": "document_structure",
+      "file_path": "docs/user/advanced.rst",
+      "language": "restructuredtext",
+      "file_type": "documentation",
+      "section_title": "Introduction"
+     }
+    },
+    {
+     "chunk_id": "src/requests/sessions.py:Session.post:695-712",
+     "document": "Symbol: Session.post\n    def post(\n        self,\n        url: _t.UriType,\n        data: _t.DataType = None,\n        json: _t.JsonType = None,\n        **kwargs: Unpack[_t.PostKwargs],\n    ) -> Response:\n        r\"\"\"Sends a POST request. Returns :class:`Response` object.\n\n        :param url: URL for the new :class:`Request` object.\n        :param data: (optional) Dictionary, list of tuples, bytes, or file-like\n            object to send in the body of the :class:`Request`.\n        :param json: (optional) json to send in the body of the :class:`Request`.\n        :param \\*\\*kwargs: Optional arguments that ``request`` takes.\n        :rtype: requests.Response\n        \"\"\"\n\n        return self.request(\"POST\", url, data=data, json=json, **kwargs)",
+     "metadata": {
+      "file_path": "src/requests/sessions.py",
+      "symbol_type": "method",
+      "parent_symbol": "Session",
+      "chunk_type": "method",
+      "chunk_strategy": "python_ast",
+      "control_context": "[]",
+      "file_type": "source_code",
+      "qualified_name": "Session.post",
+      "start_line": 695,
+      "symbol_name": "post",
+      "end_line": 712,
+      "language": "python"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_prepared_request_hook:1225-1237",
+     "document": "Symbol: TestRequests.test_prepared_request_hook\n    def test_prepared_request_hook(self, httpbin):\n        def hook(resp, **kwargs):\n            resp.hook_working = True\n            return resp\n\n        req = requests.Request(\"GET\", httpbin(), hooks={\"response\": hook})\n        prep = req.prepare()\n\n        s = requests.Session()\n        s.proxies = getproxies()\n        resp = s.send(prep)\n\n        assert hasattr(resp, \"hook_working\")",
+     "metadata": {
+      "chunk_strategy": "python_ast",
+      "start_line": 1225,
+      "file_type": "source_code",
+      "control_context": "[]",
+      "symbol_name": "test_prepared_request_hook",
+      "parent_symbol": "TestRequests",
+      "symbol_type": "method",
+      "qualified_name": "TestRequests.test_prepared_request_hook",
+      "end_line": 1237,
+      "chunk_type": "method",
+      "language": "python",
+      "file_path": "tests/test_requests.py"
+     }
+    },
+    {
+     "chunk_id": "src/requests/sessions.py:Session.send:752-829",
+     "document": "Symbol: Session.send\n    def send(self, request: PreparedRequest, **kwargs: Any) -> Response:\n        \"\"\"Send a given PreparedRequest.\n\n        :rtype: requests.Response\n        \"\"\"\n        # Set defaults that the hooks can utilize to ensure they always have\n        # the correct parameters to reproduce the previous request.\n        kwargs.setdefault(\"stream\", self.stream)\n        kwargs.setdefault(\"verify\", self.verify)\n        kwargs.setdefault(\"cert\", self.cert)\n        if \"proxies\" not in kwargs:\n            kwargs[\"proxies\"] = resolve_proxies(request, self.proxies, self.trust_env)\n\n        # It's possible that users might accidentally send a Request object.\n        # Guard against that specific failure case.\n        if isinstance(request, Request):\n            raise ValueError(\"You can only send PreparedRequests.\")\n\n        assert _is_prepared(request)\n\n        # Set up variables needed for resolve_redirects and dispatching of hooks\n        allow_redirects = kwargs.pop(\"allow_redirects\", True)\n        stream = kwargs.get(\"stream\")\n        hooks = request.hooks\n\n        # Get the appropriate adapter to use\n        adapter = self.get_adapter(url=request.url)\n\n        # Start time (approximately) of the request\n        start = preferred_clock()\n\n        # Send the request\n        r = adapter.send(request, **kwargs)\n\n        # Total elapsed time of the request (approximately)\n        elapsed = preferred_clock() - start\n        r.elapsed = timedelta(seconds=elapsed)\n\n        # Response manipulation hooks\n        r = dispatch_hook(\"response\", hooks, r, **kwargs)\n\n        # Persist cookies\n        if r.history:\n            # If the hooks create history then we want those cookies too\n            for resp in r.history:\n                extract_cookies_to_jar(self.cookies, resp.request, resp.raw)\n\n        extract_cookies_to_jar(self.cookies, request, r.raw)\n\n        # Resolve redirects if allowed.\n        if allow_redirects:\n            # Redirect resolving generator.\n            gen = self.resolve_redirects(r, request, **kwargs)\n            history = [resp for resp in gen]\n        else:\n            history = []\n\n        # Shuffle things around if there's history.\n        if history:\n            # Insert the first (original) request at the start\n            history.insert(0, r)\n            # Get the last request made\n            r = history.pop()\n            r.history = history\n\n        # If redirects aren't being followed, store the response on the Request for Response.next().\n        if not allow_redirects:\n            try:\n                r._next = next(  # type: ignore[assignment]  # yield_requests=True returns PreparedRequest\n                    self.resolve_redirects(r, request, yield_requests=True, **kwargs)\n                )\n            except StopIteration:\n                pass\n\n        if not stream:\n            r.content\n\n        return r",
+     "metadata": {
+      "control_context": "[]",
+      "chunk_strategy": "python_ast",
+      "file_path": "src/requests/sessions.py",
+      "language": "python",
+      "symbol_type": "method",
+      "start_line": 752,
+      "parent_symbol": "Session",
+      "end_line": 829,
+      "symbol_name": "send",
+      "chunk_type": "method",
+      "qualified_name": "Session.send",
+      "file_type": "source_code"
+     }
+    },
+    {
+     "chunk_id": "src/requests/sessions.py:SessionRedirectMixin.send:132-132",
+     "document": "Symbol: SessionRedirectMixin.send\n    def send(self, request: PreparedRequest, **kwargs: Any) -> Response: ...",
+     "metadata": {
+      "parent_symbol": "SessionRedirectMixin",
+      "file_type": "source_code",
+      "file_path": "src/requests/sessions.py",
+      "control_context": "[]",
+      "qualified_name": "SessionRedirectMixin.send",
+      "end_line": 132,
+      "language": "python",
+      "symbol_name": "send",
+      "symbol_type": "method",
+      "start_line": 132,
+      "chunk_type": "method",
+      "chunk_strategy": "python_ast"
+     }
+    },
+    {
+     "chunk_id": "src/requests/sessions.py:session:908-920",
+     "document": "Symbol: session\ndef session() -> Session:\n    \"\"\"\n    Returns a :class:`Session` for context-management.\n\n    .. deprecated:: 1.0.0\n\n        This method has been deprecated since version 1.0.0 and is only kept for\n        backwards compatibility. New code should use :class:`~requests.sessions.Session`\n        to create a session. This may be removed at a future date.\n\n    :rtype: Session\n    \"\"\"\n    return Session()",
+     "metadata": {
+      "end_line": 920,
+      "symbol_type": "function",
+      "qualified_name": "session",
+      "start_line": 908,
+      "symbol_name": "session",
+      "chunk_strategy": "python_ast",
+      "language": "python",
+      "file_type": "source_code",
+      "chunk_type": "function",
+      "file_path": "src/requests/sessions.py",
+      "control_context": "[]"
+     }
+    },
+    {
+     "chunk_id": "docs/user/advanced.rst:65-104:doc0",
+     "document": "Section: Introduction\n:attr:`Session.cookies <requests.Session.cookies>`.\n\nSessions can also be used as context managers::\n\n    with requests.Session() as s:\n        s.get('https://httpbin.org/cookies/set/sessioncookie/123456789')\n\nThis will make sure the session is closed as soon as the ``with`` block is\nexited, even if unhandled exceptions occurred.\n\n\n.. admonition:: Remove a Value From a Dict Parameter\n\n    Sometimes you'll want to omit session-level keys from a dict parameter. To\n    do this, you simply set that key's value to ``None`` in the method-level\n    parameter. It will automatically be omitted.\n\nAll values that are contained within a session are directly available to you.\nSee the :ref:`Session API Docs <sessionapi>` to learn more.\n\n.. _request-and-response-objects:\n\nRequest and Response Objects\n----------------------------\n\nWhenever a call is made to ``requests.get()`` and friends, you are doing two\nmajor things. First, you are constructing a ``Request`` object which will be\nsent off to a server to request or query some resource. Second, a ``Response``\nobject is generated once Requests gets a response back from the server.\nThe ``Response`` object contains all of the information returned by the server and\nalso contains the ``Request`` object you created originally. Here is a simple\nrequest to get some very important information from Wikipedia's servers::\n\n    >>> r = requests.get('https://en.wikipedia.org/wiki/Monty_Python')\n\nIf we want to access the headers the server sent back to us, we do this::\n\n    >>> r.headers\n    {'content-length': '56170', 'x-content-type-options': 'nosniff', 'x-cache':\n    'HIT from cp1006.eqiad.wmnet, MISS from cp1010.eqiad.wmnet', 'content-encoding':",
+     "metadata": {
+      "section_title": "Introduction",
+      "file_path": "docs/user/advanced.rst",
+      "file_type": "documentation",
+      "end_line": 104,
+      "chunk_type": "documentation",
+      "start_line": 65,
+      "chunk_strategy": "document_structure",
+      "language": "restructuredtext",
+      "section_hierarchy": "[]"
+     }
+    }
+   ],
+   "final_assessment": {
+    "is_sufficient": true,
+    "relevance": "relevant",
+    "reason": "The retrieved evidence clearly shows both where response hooks are initially invoked (in Session.send via adapter.send followed by dispatch_hook) and the execution flow mechanism (via dispatch_hook iterating over callable hooks in hooks.py).",
+    "required_aspects": [
+     {
+      "id": "R1",
+      "aspect": "response hook triggering",
+      "description": "Identify where response hooks are initially invoked after a response arrives."
+     },
+     {
+      "id": "R2",
+      "aspect": "response hook execution flow",
+      "description": "Show the sequential steps or mechanism by which response hooks are processed and executed."
+     }
+    ],
+    "aspect_assessments": [
+     {
+      "aspect_id": "R1",
+      "aspect": "response hook triggering",
+      "coverage": "covered",
+      "supporting_evidence_ranks": [
+       18
+      ],
+      "explanation": "Session.send invokes adapter.send(request, **kwargs) to receive the response, and then immediately triggers response manipulation hooks via dispatch_hook(\"response\", hooks, r, **kwargs)."
+     },
+     {
+      "aspect_id": "R2",
+      "aspect": "response hook execution flow",
+      "coverage": "covered",
+      "supporting_evidence_ranks": [
+       14,
+       18
+      ],
+      "explanation": "dispatch_hook checks if hook_list exists, ensures callables are wrapped in a list, iterates through each hook, passes the response and kwargs to the hook function, and replaces/updates the hook_data if a new value is returned."
+     }
+    ],
+    "missing_information": [],
+    "refined_query": ""
+   },
+   "retrieval_attempts": [
+    {
+     "attempt": 1,
+     "search_query": "How are response hooks run after a response arrives?",
+     "retrieved_count": 10,
+     "total_unique_evidence": 10,
+     "llm_assessment": {
+      "is_sufficient": false,
+      "relevance": "partially_relevant",
+      "reason": "The retrieved evidence shows test cases, documentation, and usage of response hooks, as well as a test utilizing dispatch_hook, but does not provide the core implementation code of how response hooks are invoked and executed within requests/sessions (e.g., where dispatch_hook is called in the request sending/response processing flow).",
+      "required_aspects": [
+       {
+        "id": "R1",
+        "aspect": "response hook triggering",
+        "description": "Identify where response hooks are initially invoked after a response arrives."
+       },
+       {
+        "id": "R2",
+        "aspect": "response hook execution flow",
+        "description": "Show the sequential steps or mechanism by which response hooks are processed and executed."
+       }
+      ],
+      "aspect_assessments": [
+       {
+        "aspect_id": "R1",
+        "aspect": "response hook triggering",
+        "coverage": "missing",
+        "supporting_evidence_ranks": [],
+        "explanation": "The evidence does not contain the implementation code showing where response hooks are initially triggered after a response arrives."
+       },
+       {
+        "aspect_id": "R2",
+        "aspect": "response hook execution flow",
+        "coverage": "partially_covered",
+        "supporting_evidence_ranks": [
+         5
+        ],
+        "explanation": "Evidence 5 references hooks.dispatch_hook, but the actual implementation of how dispatch_hook processes and executes hooks in the request lifecycle is missing."
+       }
+      ],
+      "missing_information": [
+       "Implementation details of where dispatch_hook is called in requests/sessions after a response is received.",
+       "The source code of hooks.py defining dispatch_hook and how it handles execution flow."
+      ],
+      "refined_query": "file:src/requests/hooks.py dispatch_hook session send"
+     }
+    },
+    {
+     "attempt": 2,
+     "search_query": "file:src/requests/hooks.py dispatch_hook session send",
+     "retrieved_count": 10,
+     "total_unique_evidence": 17,
+     "llm_assessment": {
+      "is_sufficient": false,
+      "relevance": "partially_relevant",
+      "reason": "The retrieved evidence shows where hooks are defined and how dispatch_hook works, and tests demonstrate response hooks being used, but it does not contain the implementation of Session.send or wherever response hooks are actually triggered on the response object after it arrives.",
+      "required_aspects": [
+       {
+        "id": "R1",
+        "aspect": "response hook triggering",
+        "description": "Identify where response hooks are initially invoked after a response arrives."
+       },
+       {
+        "id": "R2",
+        "aspect": "response hook execution flow",
+        "description": "Show the sequential steps or mechanism by which response hooks are processed and executed."
+       }
+      ],
+      "aspect_assessments": [
+       {
+        "aspect_id": "R1",
+        "aspect": "response hook triggering",
+        "coverage": "missing",
+        "supporting_evidence_ranks": [],
+        "explanation": "The evidence does not show where in Session.send or other response handling methods dispatch_hook is called on an incoming response."
+       },
+       {
+        "aspect_id": "R2",
+        "aspect": "response hook execution flow",
+        "coverage": "partially_covered",
+        "supporting_evidence_ranks": [
+         3,
+         14
+        ],
+        "explanation": "The dispatch_hook function in src/requests/hooks.py shows how hooks are iterated and called, but the exact flow and context of when this function is invoked after a response arrives are missing from the evidence."
+       }
+      ],
+      "missing_information": [
+       "Implementation of Session.send showing where dispatch_hook is called on the response object."
+      ],
+      "refined_query": "Session.send dispatch_hook response"
+     }
+    },
+    {
+     "attempt": 3,
+     "search_query": "Session.send dispatch_hook response",
+     "retrieved_count": 10,
+     "total_unique_evidence": 21,
+     "llm_assessment": {
+      "is_sufficient": true,
+      "relevance": "relevant",
+      "reason": "The retrieved evidence clearly shows both where response hooks are initially invoked (in Session.send via adapter.send followed by dispatch_hook) and the execution flow mechanism (via dispatch_hook iterating over callable hooks in hooks.py).",
+      "required_aspects": [
+       {
+        "id": "R1",
+        "aspect": "response hook triggering",
+        "description": "Identify where response hooks are initially invoked after a response arrives."
+       },
+       {
+        "id": "R2",
+        "aspect": "response hook execution flow",
+        "description": "Show the sequential steps or mechanism by which response hooks are processed and executed."
+       }
+      ],
+      "aspect_assessments": [
+       {
+        "aspect_id": "R1",
+        "aspect": "response hook triggering",
+        "coverage": "covered",
+        "supporting_evidence_ranks": [
+         18
+        ],
+        "explanation": "Session.send invokes adapter.send(request, **kwargs) to receive the response, and then immediately triggers response manipulation hooks via dispatch_hook(\"response\", hooks, r, **kwargs)."
+       },
+       {
+        "aspect_id": "R2",
+        "aspect": "response hook execution flow",
+        "coverage": "covered",
+        "supporting_evidence_ranks": [
+         14,
+         18
+        ],
+        "explanation": "dispatch_hook checks if hook_list exists, ensures callables are wrapped in a list, iterates through each hook, passes the response and kwargs to the hook function, and replaces/updates the hook_data if a new value is returned."
+       }
+      ],
+      "missing_information": [],
+      "refined_query": ""
+     }
+    }
+   ],
+   "total_attempts": 3,
+   "is_sufficient": true
+  }
+ },
+ "Show me how PreparedRequest.prepare_auth works": {
+  "status": "success",
+  "question": "Show me how PreparedRequest.prepare_auth works",
+  "answer": "The `PreparedRequest.prepare_auth` method is located in `src/requests/models.py` [src/requests/models.py:670-697]. It prepares the HTTP authentication data for a request by performing the following steps:\n\n1. **Extracting Auth from URL**: If no explicit `auth` argument is provided (`auth is None`), it attempts to extract authentication credentials from the request URL using `get_auth_from_url(cast(str, self.url))` [src/requests/models.py:670-697]. If any credentials are found, `auth` is set to them; otherwise, it remains `None` [src/requests/models.py:670-697].\n2. **Handling Basic HTTP Auth vs. Callables**: If an `auth` handler is present, it checks whether `auth` is a 2-item tuple (`isinstance(auth, tuple) and len(auth) == 2`) [src/requests/models.py:670-697]. If it is a 2-item tuple, it treats it as a special case for basic HTTP authentication and instantiates `HTTPBasicAuth(*auth)` [src/requests/models.py:670-697]. Otherwise, it casts `auth` as a callable `Callable[..., PreparedRequest]` [src/requests/models.py:670-697].\n3. **Applying the Handler**: It invokes the resulting `auth_handler` by passing the current `PreparedRequest` instance to it (`r = auth_handler(self)`) [src/requests/models.py:670-697].\n4. **Updating Request State**: It updates the current request's dictionary (`self.__dict__.update(r.__dict__)`) to reflect any changes made by the authentication handler [src/requests/models.py:670-697].\n5. **Recomputing Content-Length**: Finally, it calls `self.prepare_content_length(self.body)` to recompute the content length based on the updated body [src/requests/models.py:670-697].",
+  "retrieval": {
+   "required_aspects": [
+    {
+     "id": "R1",
+     "aspect": "PreparedRequest.prepare_auth execution",
+     "description": "Show the steps and logic executed within the PreparedRequest.prepare_auth method"
+    }
+   ],
+   "answer_evidence": [
+    {
+     "chunk_id": "src/requests/models.py:PreparedRequest.prepare_auth:670-697",
+     "document": "Symbol: PreparedRequest.prepare_auth\n    def prepare_auth(\n        self,\n        auth: _t.AuthType,\n        url: _t.UriType = \"\",\n    ) -> None:\n        \"\"\"Prepares the given HTTP auth data.\"\"\"\n\n        # If no Auth is explicitly provided, extract it from the URL first.\n        if auth is None:\n            url_auth = get_auth_from_url(cast(str, self.url))\n            auth = url_auth if any(url_auth) else None\n\n        if auth:\n            if isinstance(auth, tuple) and len(auth) == 2:  # type: ignore[arg-type]  # pyright widens tuple from Callable in AuthType\n                # special-case basic HTTP auth\n                auth_handler = HTTPBasicAuth(*auth)  # type: ignore[arg-type]  # pyright widens tuple from Callable in AuthType\n            else:\n                # TODO: can be fixed by flipping the conditionals\n                auth_handler = cast(\"Callable[..., PreparedRequest]\", auth)\n\n            # Allow auth to make its changes.\n            r = auth_handler(self)\n\n            # Update self to reflect the auth changes.\n            self.__dict__.update(r.__dict__)\n\n            # Recompute Content-Length\n            self.prepare_content_length(self.body)",
+     "metadata": {
+      "qualified_name": "PreparedRequest.prepare_auth",
+      "control_context": "[]",
+      "start_line": 670,
+      "parent_symbol": "PreparedRequest",
+      "symbol_name": "prepare_auth",
+      "symbol_type": "method",
+      "end_line": 697,
+      "language": "python",
+      "chunk_strategy": "python_ast",
+      "file_type": "source_code",
+      "file_path": "src/requests/models.py",
+      "chunk_type": "method"
+     }
+    },
+    {
+     "chunk_id": "src/requests/models.py:Request.prepare:360-375",
+     "document": "Symbol: Request.prepare\n    def prepare(self) -> PreparedRequest:\n        \"\"\"Constructs a :class:`PreparedRequest <PreparedRequest>` for transmission and returns it.\"\"\"\n        p = PreparedRequest()\n        p.prepare(\n            method=self.method,\n            url=self.url,\n            headers=self.headers,\n            files=self.files,\n            data=self.data,\n            json=self.json,\n            params=self.params,\n            auth=self.auth,\n            cookies=self.cookies,\n            hooks=self.hooks,\n        )\n        return p",
+     "metadata": {
+      "end_line": 375,
+      "control_context": "[]",
+      "start_line": 360,
+      "language": "python",
+      "file_type": "source_code",
+      "chunk_strategy": "python_ast",
+      "parent_symbol": "Request",
+      "symbol_type": "method",
+      "file_path": "src/requests/models.py",
+      "qualified_name": "Request.prepare",
+      "symbol_name": "prepare",
+      "chunk_type": "method"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_prepared_from_session:1239-1254",
+     "document": "Symbol: TestRequests.test_prepared_from_session\n    def test_prepared_from_session(self, httpbin):\n        class DummyAuth(requests.auth.AuthBase):\n            def __call__(self, r):\n                r.headers[\"Dummy-Auth-Test\"] = \"dummy-auth-test-ok\"\n                return r\n\n        req = requests.Request(\"GET\", httpbin(\"headers\"))\n        assert not req.auth\n\n        s = requests.Session()\n        s.auth = DummyAuth()\n\n        prep = s.prepare_request(req)\n        resp = s.send(prep)\n\n        assert resp.json()[\"headers\"][\"Dummy-Auth-Test\"] == \"dummy-auth-test-ok\"",
+     "metadata": {
+      "parent_symbol": "TestRequests",
+      "symbol_type": "method",
+      "chunk_type": "method",
+      "symbol_name": "test_prepared_from_session",
+      "language": "python",
+      "control_context": "[]",
+      "file_type": "source_code",
+      "end_line": 1254,
+      "file_path": "tests/test_requests.py",
+      "chunk_strategy": "python_ast",
+      "qualified_name": "TestRequests.test_prepared_from_session",
+      "start_line": 1239
+     }
+    },
+    {
+     "chunk_id": "src/requests/auth.py:AuthBase.__call__:81-82",
+     "document": "Symbol: AuthBase.__call__\n    def __call__(self, r: PreparedRequest) -> PreparedRequest:\n        raise NotImplementedError(\"Auth hooks must be callable.\")",
+     "metadata": {
+      "chunk_strategy": "python_ast",
+      "language": "python",
+      "parent_symbol": "AuthBase",
+      "control_context": "[]",
+      "end_line": 82,
+      "symbol_name": "__call__",
+      "qualified_name": "AuthBase.__call__",
+      "file_type": "source_code",
+      "chunk_type": "method",
+      "symbol_type": "method",
+      "file_path": "src/requests/auth.py",
+      "start_line": 81
+     }
+    },
+    {
+     "chunk_id": "src/requests/sessions.py:SessionRedirectMixin.rebuild_auth:309-332",
+     "document": "Symbol: SessionRedirectMixin.rebuild_auth\n    def rebuild_auth(\n        self, prepared_request: PreparedRequest, response: Response\n    ) -> None:\n        \"\"\"When being redirected we may want to strip authentication from the\n        request to avoid leaking credentials. This method intelligently removes\n        and reapplies authentication where possible to avoid credential loss.\n        \"\"\"\n        original_request = response.request\n        assert _is_prepared(original_request)\n        assert _is_prepared(prepared_request)\n\n        headers = prepared_request.headers\n        original_url = original_request.url\n        url = prepared_request.url\n\n        if \"Authorization\" in headers and self.should_strip_auth(original_url, url):\n            # If we get redirected to a new host, we should strip out any\n            # authentication headers.\n            del headers[\"Authorization\"]\n\n        # .netrc might have more auth for us on our new host.\n        new_auth = get_netrc_auth(url) if self.trust_env else None\n        if new_auth is not None:\n            prepared_request.prepare_auth(new_auth)",
+     "metadata": {
+      "file_type": "source_code",
+      "file_path": "src/requests/sessions.py",
+      "qualified_name": "SessionRedirectMixin.rebuild_auth",
+      "language": "python",
+      "symbol_type": "method",
+      "start_line": 309,
+      "symbol_name": "rebuild_auth",
+      "parent_symbol": "SessionRedirectMixin",
+      "chunk_strategy": "python_ast",
+      "end_line": 332,
+      "control_context": "[]",
+      "chunk_type": "method"
+     }
+    },
+    {
+     "chunk_id": "src/requests/auth.py:HTTPBasicAuth.__call__:111-113",
+     "document": "Symbol: HTTPBasicAuth.__call__\n    def __call__(self, r: PreparedRequest) -> PreparedRequest:\n        r.headers[\"Authorization\"] = _basic_auth_str(self.username, self.password)\n        return r",
+     "metadata": {
+      "qualified_name": "HTTPBasicAuth.__call__",
+      "file_path": "src/requests/auth.py",
+      "symbol_type": "method",
+      "chunk_type": "method",
+      "parent_symbol": "HTTPBasicAuth",
+      "chunk_strategy": "python_ast",
+      "language": "python",
+      "symbol_name": "__call__",
+      "file_type": "source_code",
+      "start_line": 111,
+      "end_line": 113,
+      "control_context": "[]"
+     }
+    },
+    {
+     "chunk_id": "src/requests/sessions.py:Session.prepare_request:511-555",
+     "document": "Symbol: Session.prepare_request\n    def prepare_request(self, request: Request) -> PreparedRequest:\n        \"\"\"Constructs a :class:`PreparedRequest <PreparedRequest>` for\n        transmission and returns it. The :class:`PreparedRequest` has settings\n        merged from the :class:`Request <Request>` instance and those of the\n        :class:`Session`.\n\n        :param request: :class:`Request` instance to prepare with this\n            session's settings.\n        :rtype: requests.PreparedRequest\n        \"\"\"\n        url = cast(\"_t.UriType\", request.url)\n        method = cast(str, request.method)\n\n        cookies = request.cookies or {}\n\n        # Bootstrap CookieJar.\n        if not isinstance(cookies, cookielib.CookieJar):\n            cookies = cookiejar_from_dict(cookies)\n\n        # Merge with session cookies\n        merged_cookies = merge_cookies(\n            merge_cookies(RequestsCookieJar(), self.cookies), cookies\n        )\n\n        # Set environment's basic authentication if not explicitly set.\n        auth = request.auth\n        if self.trust_env and not auth and not self.auth:\n            auth = get_netrc_auth(url)\n\n        p = PreparedRequest()\n        p.prepare(\n            method=method.upper(),\n            url=url,\n            files=request.files,\n            data=request.data,\n            json=request.json,\n            headers=merge_setting(\n                request.headers, self.headers, dict_class=CaseInsensitiveDict\n            ),\n            params=merge_setting(request.params, self.params),\n            auth=merge_setting(auth, self.auth),\n            cookies=merged_cookies,\n            hooks=merge_hooks(request.hooks, self.hooks),\n        )\n        return p",
+     "metadata": {
+      "file_type": "source_code",
+      "chunk_type": "method",
+      "language": "python",
+      "symbol_name": "prepare_request",
+      "end_line": 555,
+      "file_path": "src/requests/sessions.py",
+      "parent_symbol": "Session",
+      "symbol_type": "method",
+      "qualified_name": "Session.prepare_request",
+      "start_line": 511,
+      "chunk_strategy": "python_ast",
+      "control_context": "[]"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_prepared_from_session.DummyAuth:1240-1240",
+     "document": "Symbol: TestRequests.test_prepared_from_session.DummyAuth\n        class DummyAuth(requests.auth.AuthBase):",
+     "metadata": {
+      "language": "python",
+      "end_line": 1240,
+      "symbol_name": "DummyAuth",
+      "file_path": "tests/test_requests.py",
+      "start_line": 1240,
+      "chunk_type": "class",
+      "control_context": "[]",
+      "chunk_strategy": "python_ast",
+      "parent_symbol": "TestRequests.test_prepared_from_session",
+      "file_type": "source_code",
+      "symbol_type": "class",
+      "qualified_name": "TestRequests.test_prepared_from_session.DummyAuth"
+     }
+    },
+    {
+     "chunk_id": "src/requests/models.py:PreparedRequest.prepare:424-451",
+     "document": "Symbol: PreparedRequest.prepare\n    def prepare(\n        self,\n        method: str | None = None,\n        url: _t.UriType | None = None,\n        headers: Mapping[str, str | bytes] | None = None,\n        files: _t.FilesType = None,\n        data: _t.DataType = None,\n        params: _t.ParamsType = None,\n        auth: _t.AuthType = None,\n        cookies: RequestsCookieJar | CookieJar | dict[str, str] | None = None,\n        hooks: _t.HooksInputType | None = None,\n        json: _t.JsonType = None,\n    ) -> None:\n        \"\"\"Prepares the entire request with the given parameters.\"\"\"\n\n        url = cast(\"_t.UriType\", url)\n        self.prepare_method(method)\n        self.prepare_url(url, params)\n        self.prepare_headers(headers)\n        self.prepare_cookies(cookies)\n        self.prepare_body(data, files, json)\n        self.prepare_auth(auth, url)\n\n        # Note that prepare_auth must be last to enable authentication schemes\n        # such as OAuth to work on a fully prepared request.\n\n        # This MUST go after prepare_auth. Authenticators could add a hook\n        self.prepare_hooks(hooks)",
+     "metadata": {
+      "chunk_type": "method",
+      "symbol_type": "method",
+      "control_context": "[]",
+      "chunk_strategy": "python_ast",
+      "end_line": 451,
+      "file_type": "source_code",
+      "symbol_name": "prepare",
+      "qualified_name": "PreparedRequest.prepare",
+      "start_line": 424,
+      "language": "python",
+      "file_path": "src/requests/models.py",
+      "parent_symbol": "PreparedRequest"
+     }
+    },
+    {
+     "chunk_id": "src/requests/auth.py:HTTPProxyAuth.__call__:119-121",
+     "document": "Symbol: HTTPProxyAuth.__call__\n    def __call__(self, r: PreparedRequest) -> PreparedRequest:\n        r.headers[\"Proxy-Authorization\"] = _basic_auth_str(self.username, self.password)\n        return r",
+     "metadata": {
+      "end_line": 121,
+      "qualified_name": "HTTPProxyAuth.__call__",
+      "language": "python",
+      "symbol_name": "__call__",
+      "file_path": "src/requests/auth.py",
+      "start_line": 119,
+      "file_type": "source_code",
+      "control_context": "[]",
+      "symbol_type": "method",
+      "chunk_strategy": "python_ast",
+      "chunk_type": "method",
+      "parent_symbol": "HTTPProxyAuth"
+     }
+    }
+   ],
+   "final_assessment": {
+    "is_sufficient": true,
+    "relevance": "relevant",
+    "reason": "The retrieved evidence includes the complete implementation of PreparedRequest.prepare_auth in src/requests/models.py (rank 1), which directly and fully shows the steps and logic executed by the method.",
+    "required_aspects": [
+     {
+      "id": "R1",
+      "aspect": "PreparedRequest.prepare_auth execution",
+      "description": "Show the steps and logic executed within the PreparedRequest.prepare_auth method"
+     }
+    ],
+    "aspect_assessments": [
+     {
+      "aspect_id": "R1",
+      "aspect": "PreparedRequest.prepare_auth execution",
+      "coverage": "covered",
+      "supporting_evidence_ranks": [
+       1
+      ],
+      "explanation": "Evidence rank 1 provides the exact code of PreparedRequest.prepare_auth, showing how it extracts auth from the URL if none is provided, handles tuple inputs via HTTPBasicAuth, invokes the auth handler on the request, updates the request state, and recomputes the content length."
+     }
+    ],
+    "missing_information": [],
+    "refined_query": ""
+   },
+   "retrieval_attempts": [
+    {
+     "attempt": 1,
+     "search_query": "Show me how PreparedRequest.prepare_auth works",
+     "retrieved_count": 10,
+     "total_unique_evidence": 10,
+     "llm_assessment": {
+      "is_sufficient": true,
+      "relevance": "relevant",
+      "reason": "The retrieved evidence includes the complete implementation of PreparedRequest.prepare_auth in src/requests/models.py (rank 1), which directly and fully shows the steps and logic executed by the method.",
+      "required_aspects": [
+       {
+        "id": "R1",
+        "aspect": "PreparedRequest.prepare_auth execution",
+        "description": "Show the steps and logic executed within the PreparedRequest.prepare_auth method"
+       }
+      ],
+      "aspect_assessments": [
+       {
+        "aspect_id": "R1",
+        "aspect": "PreparedRequest.prepare_auth execution",
+        "coverage": "covered",
+        "supporting_evidence_ranks": [
+         1
+        ],
+        "explanation": "Evidence rank 1 provides the exact code of PreparedRequest.prepare_auth, showing how it extracts auth from the URL if none is provided, handles tuple inputs via HTTPBasicAuth, invokes the auth handler on the request, updates the request state, and recomputes the content length."
+       }
+      ],
+      "missing_information": [],
+      "refined_query": ""
+     }
+    }
+   ],
+   "total_attempts": 1,
+   "is_sufficient": true
+  }
+ },
+ "Trace what happens from calling requests.get until the adapter transmits the request.": {
+  "status": "insufficient_evidence",
+  "question": "Trace what happens from calling requests.get until the adapter transmits the request.",
+  "answer": null,
+  "retrieval": {
+   "required_aspects": [
+    {
+     "id": "R1",
+     "aspect": "requests.get call initiation",
+     "description": "Show where requests.get is initially called and how it passes arguments to the session."
+    },
+    {
+     "id": "R2",
+     "aspect": "Request preparation",
+     "description": "Show how the Request object is prepared into a PreparedRequest."
+    },
+    {
+     "id": "R3",
+     "aspect": "Adapter dispatch",
+     "description": "Show how the session selects the appropriate transport adapter for the request URL."
+    },
+    {
+     "id": "R4",
+     "aspect": "Adapter transmission",
+     "description": "Show where the adapter sends or transmits the prepared request."
+    }
+   ],
+   "answer_evidence": [
+    {
+     "chunk_id": "src/requests/sessions.py:Session.get_adapter:870-881",
+     "document": "Symbol: Session.get_adapter\n    def get_adapter(self, url: str) -> BaseAdapter:\n        \"\"\"\n        Returns the appropriate connection adapter for the given URL.\n\n        :rtype: requests.adapters.BaseAdapter\n        \"\"\"\n        for prefix, adapter in self.adapters.items():\n            if url.lower().startswith(prefix.lower()):\n                return adapter\n\n        # Nothing matches :-/\n        raise InvalidSchema(f\"No connection adapters were found for {url!r}\")",
+     "metadata": {
+      "language": "python",
+      "start_line": 870,
+      "parent_symbol": "Session",
+      "end_line": 881,
+      "symbol_name": "get_adapter",
+      "qualified_name": "Session.get_adapter",
+      "chunk_strategy": "python_ast",
+      "symbol_type": "method",
+      "chunk_type": "method",
+      "control_context": "[]",
+      "file_type": "source_code",
+      "file_path": "src/requests/sessions.py"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_session_get_adapter_prefix_with_trailing_slash:1731-1742",
+     "document": "Symbol: TestRequests.test_session_get_adapter_prefix_with_trailing_slash\n    def test_session_get_adapter_prefix_with_trailing_slash(self):\n        # from issue #6935\n        prefix = \"https://example.com/\"  # trailing slash\n        url_matching_prefix = \"https://example.com/some/path\"\n        url_not_matching_prefix = \"https://example.com.other.com/some/path\"\n\n        s = requests.Session()\n        adapter = HTTPAdapter()\n        s.mount(prefix, adapter)\n\n        assert s.get_adapter(url_matching_prefix) is adapter\n        assert s.get_adapter(url_not_matching_prefix) is not adapter",
+     "metadata": {
+      "file_type": "source_code",
+      "qualified_name": "TestRequests.test_session_get_adapter_prefix_with_trailing_slash",
+      "control_context": "[]",
+      "start_line": 1731,
+      "symbol_type": "method",
+      "parent_symbol": "TestRequests",
+      "chunk_strategy": "python_ast",
+      "chunk_type": "method",
+      "end_line": 1742,
+      "file_path": "tests/test_requests.py",
+      "language": "python",
+      "symbol_name": "test_session_get_adapter_prefix_with_trailing_slash"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_session_get_adapter_prefix_without_trailing_slash:1744-1755",
+     "document": "Symbol: TestRequests.test_session_get_adapter_prefix_without_trailing_slash\n    def test_session_get_adapter_prefix_without_trailing_slash(self):\n        # from issue #6935\n        prefix = \"https://example.com\"  # no trailing slash\n        url_matching_prefix = \"https://example.com/some/path\"\n        url_extended_hostname = \"https://example.com.other.com/some/path\"\n\n        s = requests.Session()\n        adapter = HTTPAdapter()\n        s.mount(prefix, adapter)\n\n        assert s.get_adapter(url_matching_prefix) is adapter\n        assert s.get_adapter(url_extended_hostname) is adapter",
+     "metadata": {
+      "chunk_type": "method",
+      "start_line": 1744,
+      "control_context": "[]",
+      "qualified_name": "TestRequests.test_session_get_adapter_prefix_without_trailing_slash",
+      "language": "python",
+      "parent_symbol": "TestRequests",
+      "file_type": "source_code",
+      "symbol_name": "test_session_get_adapter_prefix_without_trailing_slash",
+      "chunk_strategy": "python_ast",
+      "end_line": 1755,
+      "file_path": "tests/test_requests.py",
+      "symbol_type": "method"
+     }
+    },
+    {
+     "chunk_id": "tests/test_adapters.py:module:1-1",
+     "document": "import requests.adapters",
+     "metadata": {
+      "chunk_strategy": "python_ast",
+      "end_line": 1,
+      "file_type": "source_code",
+      "language": "python",
+      "chunk_type": "module",
+      "symbol_name": "__module__",
+      "file_path": "tests/test_adapters.py",
+      "start_line": 1,
+      "symbol_type": "module"
+     }
+    },
+    {
+     "chunk_id": ".github/CONTRIBUTING.md:18-56:doc2",
+     "document": "Section hierarchy: Contribution Guidelines > Good Bug Reports\nSection: Good Bug Reports\n## Good Bug Reports\n\nPlease be aware of the following things when filing bug reports:\n\n1. Avoid raising duplicate issues. *Please* use the GitHub issue search feature\n   to check whether your bug report or feature request has been mentioned in\n   the past. Duplicate bug reports and feature requests are a huge maintenance\n   burden on the limited resources of the project. If it is clear from your\n   report that you would have struggled to find the original, that's ok, but\n   if searching for a selection of words in your issue title would have found\n   the duplicate then the issue will likely be closed extremely abruptly.\n2. When filing bug reports about exceptions or tracebacks, please include the\n   *complete* traceback. Partial tracebacks, or just the exception text, are\n   not helpful. Issues that do not contain complete tracebacks may be closed\n   without warning.\n3. Make sure you provide a suitable amount of information to work with. This\n   means you should provide:\n\n   - Guidance on **how to reproduce the issue**. Ideally, this should be a\n     *small* code sample that can be run immediately by the maintainers.\n     Failing that, let us know what you're doing, how often it happens, what\n     environment you're using, etc. Be thorough: it prevents us needing to ask\n     further questions.\n   - Tell us **what you expected to happen**. When we run your example code,\n     what are we expecting to happen? What does \"success\" look like for your\n     code?\n   - Tell us **what actually happens**. It's not helpful for you to say \"it\n     doesn't work\" or \"it fails\". Tell us *how* it fails: do you get an\n     exception? A hang? A non-200 status code? How was the actual result\n     different from your expected result?\n   - Tell us **what version of Requests you're using**, and\n     **how you installed it**. Different versions of Requests behave\n     differently and have different bugs, and some distributors of Requests\n     ship patches on top of the code we supply.\n\n   If you do not provide all of these things, it will take us much longer to\n   fix your problem. If we ask you to clarify these and you never respond, we\n   will close your issue without fixing it.\n",
+     "metadata": {
+      "language": "markdown",
+      "chunk_strategy": "document_structure",
+      "section_title": "Good Bug Reports",
+      "start_line": 18,
+      "section_hierarchy": "[\"Contribution Guidelines\", \"Good Bug Reports\"]",
+      "chunk_type": "documentation",
+      "file_type": "documentation",
+      "end_line": 56,
+      "file_path": ".github/CONTRIBUTING.md"
+     }
+    },
+    {
+     "chunk_id": "docs/user/advanced.rst:1025-1064:doc0",
+     "document": "Section: Introduction\n        \"\"\"\"Transport adapter\" that allows us to use SSLv3.\"\"\"\n\n        def init_poolmanager(self, connections, maxsize, block=False):\n            self.poolmanager = PoolManager(\n                num_pools=connections, maxsize=maxsize,\n                block=block, ssl_version=ssl.PROTOCOL_SSLv3)\n\nExample: Automatic Retries\n^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nBy default, Requests does not retry failed connections. However, it is possible\nto implement automatic retries with a powerful array of features, including\nbackoff, within a Requests :class:`Session <requests.Session>` using the\n`urllib3.util.Retry`_ class::\n\n    from urllib3.util import Retry\n    from requests import Session\n    from requests.adapters import HTTPAdapter\n\n    s = Session()\n    retries = Retry(\n        total=3,\n        backoff_factor=0.1,\n        status_forcelist=[502, 503, 504],\n        allowed_methods={'POST'},\n    )\n    s.mount('https://', HTTPAdapter(max_retries=retries))\n\n.. _`urllib3`: https://github.com/urllib3/urllib3\n.. _`urllib3.util.Retry`: https://urllib3.readthedocs.io/en/stable/reference/urllib3.util.html#urllib3.util.Retry\n\n.. _blocking-or-nonblocking:\n\nBlocking Or Non-Blocking?\n-------------------------\n\nWith the default Transport Adapter in place, Requests does not provide any kind\nof non-blocking IO. The :attr:`Response.content <requests.Response.content>`\nproperty will block until the entire response has been downloaded. If\nyou require more granularity, the streaming features of the library (see",
+     "metadata": {
+      "end_line": 1064,
+      "section_hierarchy": "[]",
+      "chunk_type": "documentation",
+      "chunk_strategy": "document_structure",
+      "section_title": "Introduction",
+      "language": "restructuredtext",
+      "file_type": "documentation",
+      "start_line": 1025,
+      "file_path": "docs/user/advanced.rst"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_session_get_adapter_prefix_matching_mixed_case:1709-1717",
+     "document": "Symbol: TestRequests.test_session_get_adapter_prefix_matching_mixed_case\n    def test_session_get_adapter_prefix_matching_mixed_case(self):\n        mixed_case_prefix = \"hTtPs://eXamPle.CoM/MixEd_CAse_PREfix\"\n        url_matching_prefix = mixed_case_prefix + \"/full_url\"\n\n        s = requests.Session()\n        my_adapter = HTTPAdapter()\n        s.mount(mixed_case_prefix, my_adapter)\n\n        assert s.get_adapter(url_matching_prefix) is my_adapter",
+     "metadata": {
+      "chunk_strategy": "python_ast",
+      "end_line": 1717,
+      "file_type": "source_code",
+      "symbol_type": "method",
+      "symbol_name": "test_session_get_adapter_prefix_matching_mixed_case",
+      "file_path": "tests/test_requests.py",
+      "parent_symbol": "TestRequests",
+      "control_context": "[]",
+      "language": "python",
+      "start_line": 1709,
+      "qualified_name": "TestRequests.test_session_get_adapter_prefix_matching_mixed_case",
+      "chunk_type": "method"
+     }
+    },
+    {
+     "chunk_id": "src/requests/adapters.py:HTTPAdapter.add_headers:599-611",
+     "document": "Symbol: HTTPAdapter.add_headers\n    def add_headers(self, request: PreparedRequest, **kwargs: Any) -> None:\n        \"\"\"Add any headers needed by the connection. As of v2.0 this does\n        nothing by default, but is left for overriding by users that subclass\n        the :class:`HTTPAdapter <requests.adapters.HTTPAdapter>`.\n\n        This should not be called from user code, and is only exposed for use\n        when subclassing the\n        :class:`HTTPAdapter <requests.adapters.HTTPAdapter>`.\n\n        :param request: The :class:`PreparedRequest <PreparedRequest>` to add headers to.\n        :param kwargs: The keyword arguments from the call to send().\n        \"\"\"\n        pass",
+     "metadata": {
+      "chunk_type": "method",
+      "control_context": "[]",
+      "language": "python",
+      "symbol_type": "method",
+      "file_type": "source_code",
+      "qualified_name": "HTTPAdapter.add_headers",
+      "symbol_name": "add_headers",
+      "file_path": "src/requests/adapters.py",
+      "start_line": 599,
+      "parent_symbol": "HTTPAdapter",
+      "chunk_strategy": "python_ast",
+      "end_line": 611
+     }
+    },
+    {
+     "chunk_id": "docs/api.rst:1-40:doc0",
+     "document": "Section: Introduction\n.. _api:\n\nDeveloper Interface\n===================\n\n.. module:: requests\n\nThis part of the documentation covers all the interfaces of Requests. For\nparts where Requests depends on external libraries, we document the most\nimportant right here and provide links to the canonical documentation.\n\n\nMain Interface\n--------------\n\nAll of Requests' functionality can be accessed by these 7 methods.\nThey all return an instance of the :class:`Response <Response>` object.\n\n.. autofunction:: request\n\n.. autofunction:: head\n.. autofunction:: get\n.. autofunction:: post\n.. autofunction:: put\n.. autofunction:: patch\n.. autofunction:: delete\n\nExceptions\n----------\n\n.. autoexception:: requests.RequestException\n.. autoexception:: requests.ConnectionError\n.. autoexception:: requests.HTTPError\n.. autoexception:: requests.TooManyRedirects\n.. autoexception:: requests.ConnectTimeout\n.. autoexception:: requests.ReadTimeout\n.. autoexception:: requests.Timeout\n.. autoexception:: requests.JSONDecodeError\n\n",
+     "metadata": {
+      "file_type": "documentation",
+      "start_line": 1,
+      "chunk_strategy": "document_structure",
+      "chunk_type": "documentation",
+      "section_title": "Introduction",
+      "file_path": "docs/api.rst",
+      "end_line": 40,
+      "language": "restructuredtext",
+      "section_hierarchy": "[]"
+     }
+    },
+    {
+     "chunk_id": "src/requests/adapters.py:HTTPAdapter.build_response:365-401",
+     "document": "Symbol: HTTPAdapter.build_response\n    def build_response(self, req: PreparedRequest, resp: Any) -> Response:\n        \"\"\"Builds a :class:`Response <requests.Response>` object from a urllib3\n        response. This should not be called from user code, and is only exposed\n        for use when subclassing the\n        :class:`HTTPAdapter <requests.adapters.HTTPAdapter>`\n\n        :param req: The :class:`PreparedRequest <PreparedRequest>` used to generate the response.\n        :param resp: The urllib3 response object.\n        :rtype: requests.Response\n        \"\"\"\n        assert _is_prepared(req)\n        response = Response()\n\n        # Fallback to None if there's no status_code, for whatever reason.\n        response.status_code = getattr(resp, \"status\", None)  # type: ignore[assignment]\n\n        # Make headers case-insensitive.\n        response.headers = CaseInsensitiveDict(getattr(resp, \"headers\", {}))\n\n        # Set encoding.\n        response.encoding = get_encoding_from_headers(response.headers)\n        response.raw = resp\n        response.reason = response.raw.reason\n\n        if isinstance(req.url, bytes):\n            response.url = req.url.decode(\"utf-8\")\n        else:\n            response.url = req.url\n\n        # Add new cookies from the server.\n        extract_cookies_to_jar(response.cookies, req, resp)\n\n        # Give the Response some context.\n        response.request = req\n        response.connection = self\n\n        return response",
+     "metadata": {
+      "file_path": "src/requests/adapters.py",
+      "start_line": 365,
+      "language": "python",
+      "chunk_strategy": "python_ast",
+      "parent_symbol": "HTTPAdapter",
+      "chunk_type": "method",
+      "qualified_name": "HTTPAdapter.build_response",
+      "symbol_name": "build_response",
+      "control_context": "[]",
+      "end_line": 401,
+      "file_type": "source_code",
+      "symbol_type": "method"
+     }
+    },
+    {
+     "chunk_id": "src/requests/sessions.py:Session.request:557-653",
+     "document": "Symbol: Session.request\n    def request(\n        self,\n        method: str,\n        url: _t.UriType,\n        params: _t.ParamsType = None,\n        data: _t.DataType = None,\n        headers: _t.HeadersType = None,\n        cookies: RequestsCookieJar | CookieJar | dict[str, str] | None = None,\n        files: _t.FilesType = None,\n        auth: _t.AuthType = None,\n        timeout: _t.TimeoutType = None,\n        allow_redirects: bool = True,\n        proxies: dict[str, str] | None = None,\n        hooks: _t.HooksInputType | None = None,\n        stream: bool | None = None,\n        verify: _t.VerifyType | None = None,\n        cert: _t.CertType = None,\n        json: _t.JsonType = None,\n    ) -> Response:\n        \"\"\"Constructs a :class:`Request <Request>`, prepares it and sends it.\n        Returns :class:`Response <Response>` object.\n\n        :param method: method for the new :class:`Request` object.\n        :param url: URL for the new :class:`Request` object.\n        :param params: (optional) Dictionary or bytes to be sent in the query\n            string for the :class:`Request`.\n        :param data: (optional) Dictionary, list of tuples, bytes, or file-like\n            object to send in the body of the :class:`Request`.\n        :param json: (optional) json to send in the body of the\n            :class:`Request`.\n        :param headers: (optional) Dictionary of HTTP Headers to send with the\n            :class:`Request`.\n        :param cookies: (optional) Dict or CookieJar object to send with the\n            :class:`Request`.\n        :param files: (optional) Dictionary of ``'filename': file-like-objects``\n            for multipart encoding upload.\n        :param auth: (optional) Auth tuple or callable to enable\n            Basic/Digest/Custom HTTP Auth.\n        :param timeout: (optional) How many seconds to wait for the server to send\n            data before giving up, as a float, or a :ref:`(connect timeout,\n            read timeout) <timeouts>` tuple.\n        :type timeout: float or tuple\n        :param allow_redirects: (optional) Set to True by default.\n        :type allow_redirects: bool\n        :param proxies: (optional) Dictionary mapping protocol or protocol and\n            hostname to the URL of the proxy.\n        :param hooks: (optional) Dictionary mapping hook name to one event or\n            list of events, event must be callable.\n        :param stream: (optional) whether to immediately download the response\n            content. Defaults to ``False``.\n        :param verify: (optional) Either a boolean, in which case it controls whether we verify\n            the server's TLS certificate, or a string, in which case it must be a path\n            to a CA bundle to use. Defaults to ``True``. When set to\n            ``False``, requests will accept any TLS certificate presented by\n            the server, and will ignore hostname mismatches and/or expired\n            certificates, which will make your application vulnerable to\n            man-in-the-middle (MitM) attacks. Setting verify to ``False``\n            may be useful during local development or testing.\n        :param cert: (optional) if String, path to ssl client cert file (.pem).\n            If Tuple, ('cert', 'key') pair.\n        :rtype: requests.Response\n        \"\"\"\n        if isinstance(url, bytes):\n            url = url.decode(\"utf-8\")\n\n        # Create the Request.\n        req = Request(\n            method=method.upper(),\n            url=url,\n            headers=headers,\n            files=files,\n            data=data or {},\n            json=json,\n            params=params or {},\n            auth=auth,\n            cookies=cookies,\n            hooks=hooks,\n        )\n        prep = self.prepare_request(req)\n\n        assert _is_prepared(prep)\n\n        proxies = proxies or {}\n\n        settings = self.merge_environment_settings(\n            prep.url, proxies, stream, verify, cert\n        )\n\n        # Send the request.\n        send_kwargs = {\n            \"timeout\": timeout,\n            \"allow_redirects\": allow_redirects,\n        }\n        send_kwargs.update(settings)\n        resp = self.send(prep, **send_kwargs)\n\n        return resp",
+     "metadata": {
+      "qualified_name": "Session.request",
+      "file_path": "src/requests/sessions.py",
+      "symbol_name": "request",
+      "start_line": 557,
+      "parent_symbol": "Session",
+      "control_context": "[]",
+      "symbol_type": "method",
+      "language": "python",
+      "chunk_strategy": "python_ast",
+      "chunk_type": "method",
+      "end_line": 653,
+      "file_type": "source_code"
+     }
+    },
+    {
+     "chunk_id": "src/requests/adapters.py:HTTPAdapter.send:634-748",
+     "document": "Symbol: HTTPAdapter.send\n    def send(\n        self,\n        request: PreparedRequest,\n        stream: bool = False,\n        timeout: _t.TimeoutType = None,\n        verify: _t.VerifyType = True,\n        cert: _t.CertType = None,\n        proxies: dict[str, str] | None = None,\n    ) -> Response:\n        \"\"\"Sends PreparedRequest object. Returns Response object.\n\n        :param request: The :class:`PreparedRequest <PreparedRequest>` being sent.\n        :param stream: (optional) Whether to stream the request content.\n        :param timeout: (optional) How long to wait for the server to send\n            data before giving up, as a float, or a :ref:`(connect timeout,\n            read timeout) <timeouts>` tuple.\n        :type timeout: float or tuple or urllib3 Timeout object\n        :param verify: (optional) Either a boolean, in which case it controls whether\n            we verify the server's TLS certificate, or a string, in which case it\n            must be a path to a CA bundle to use\n        :param cert: (optional) Any user-provided SSL certificate to be trusted.\n        :param proxies: (optional) The proxies dictionary to apply to the request.\n        :rtype: requests.Response\n        \"\"\"\n\n        assert _is_prepared(request)\n\n        try:\n            conn = self.get_connection_with_tls_context(\n                request, verify, proxies=proxies, cert=cert\n            )\n        except LocationValueError as e:\n            raise InvalidURL(e, request=request)\n\n        self.cert_verify(conn, request.url, verify, cert)\n        url = self.request_url(request, proxies)\n        self.add_headers(\n            request,\n            stream=stream,\n            timeout=timeout,\n            verify=verify,\n            cert=cert,\n            proxies=proxies,\n        )\n\n        chunked = not (request.body is None or \"Content-Length\" in request.headers)\n\n        if isinstance(timeout, tuple):\n            try:\n                connect, read = timeout\n                resolved_timeout = TimeoutSauce(connect=connect, read=read)\n            except ValueError:\n                raise ValueError(\n                    f\"Invalid timeout {timeout}. Pass a (connect, read) timeout tuple, \"\n                    f\"or a single float to set both timeouts to the same value.\"\n                )\n        elif isinstance(timeout, TimeoutSauce):\n            resolved_timeout = timeout\n        else:\n            resolved_timeout = TimeoutSauce(connect=timeout, read=timeout)\n\n        try:\n            resp = conn.urlopen(\n                method=request.method,\n                url=url,\n                body=request.body,  # type: ignore[arg-type]  # urllib3 stubs don't accept Iterable[bytes | str]\n                headers=request.headers,  # type: ignore[arg-type]  # urllib3#3072\n                redirect=False,\n                assert_same_host=False,\n                preload_content=False,\n                decode_content=False,\n                retries=self.max_retries,\n                timeout=resolved_timeout,\n                chunked=chunked,\n            )\n\n        except (ProtocolError, OSError) as err:\n            raise ConnectionError(err, request=request)\n\n        except MaxRetryError as e:\n            if isinstance(e.reason, ConnectTimeoutError):\n                # TODO: Remove this in 3.0.0: see #2811\n                if not isinstance(e.reason, NewConnectionError):\n                    raise ConnectTimeout(e, request=request)\n\n            if isinstance(e.reason, ResponseError):\n                raise RetryError(e, request=request)\n\n            if isinstance(e.reason, _ProxyError):\n                raise ProxyError(e, request=request)\n\n            if isinstance(e.reason, _SSLError):\n                # This branch is for urllib3 v1.22 and later.\n                raise SSLError(e, request=request)\n\n            raise ConnectionError(e, request=request)\n\n        except ClosedPoolError as e:\n            raise ConnectionError(e, request=request)\n\n        except _ProxyError as e:\n            raise ProxyError(e)\n\n        except (_SSLError, _HTTPError) as e:\n            if isinstance(e, _SSLError):\n                # This branch is for urllib3 versions earlier than v1.22\n                raise SSLError(e, request=request)\n            elif isinstance(e, ReadTimeoutError):\n                raise ReadTimeout(e, request=request)\n            elif isinstance(e, _InvalidHeader):\n                raise InvalidHeader(e, request=request)\n            else:\n                raise\n\n        return self.build_response(request, resp)",
+     "metadata": {
+      "qualified_name": "HTTPAdapter.send",
+      "language": "python",
+      "file_type": "source_code",
+      "symbol_type": "method",
+      "chunk_type": "method",
+      "parent_symbol": "HTTPAdapter",
+      "symbol_name": "send",
+      "file_path": "src/requests/adapters.py",
+      "control_context": "[]",
+      "chunk_strategy": "python_ast",
+      "end_line": 748,
+      "start_line": 634
+     }
+    },
+    {
+     "chunk_id": "src/requests/adapters.py:HTTPAdapter.get_connection:512-553",
+     "document": "Symbol: HTTPAdapter.get_connection\n    def get_connection(\n        self, url: str, proxies: dict[str, str] | None = None\n    ) -> HTTPConnectionPool:\n        \"\"\"DEPRECATED: Users should move to `get_connection_with_tls_context`\n        for all subclasses of HTTPAdapter using Requests>=2.32.2.\n\n        Returns a urllib3 connection for the given URL. This should not be\n        called from user code, and is only exposed for use when subclassing the\n        :class:`HTTPAdapter <requests.adapters.HTTPAdapter>`.\n\n        :param url: The URL to connect to.\n        :param proxies: (optional) A Requests-style dictionary of proxies used on this request.\n        :rtype: urllib3.HTTPConnectionPool\n        \"\"\"\n        warnings.warn(\n            (\n                \"`get_connection` has been deprecated in favor of \"\n                \"`get_connection_with_tls_context`. Custom HTTPAdapter subclasses \"\n                \"will need to migrate for Requests>=2.32.2. Please see \"\n                \"https://github.com/psf/requests/pull/6710 for more details.\"\n            ),\n            DeprecationWarning,\n        )\n        proxy = select_proxy(url, proxies)\n\n        if proxy:\n            proxy = prepend_scheme_if_needed(proxy, \"http\")\n            proxy_url = parse_url(proxy)\n            if not proxy_url.host:\n                raise InvalidProxyURL(\n                    \"Please check proxy URL. It is malformed \"\n                    \"and could be missing the host.\"\n                )\n            proxy_manager = self.proxy_manager_for(proxy)\n            conn = proxy_manager.connection_from_url(url)\n        else:\n            # Only scheme should be lower case\n            parsed = urlparse(url)\n            url = parsed.geturl()\n            conn = self.poolmanager.connection_from_url(url)\n\n        return conn",
+     "metadata": {
+      "control_context": "[]",
+      "file_path": "src/requests/adapters.py",
+      "chunk_type": "method",
+      "language": "python",
+      "parent_symbol": "HTTPAdapter",
+      "chunk_strategy": "python_ast",
+      "qualified_name": "HTTPAdapter.get_connection",
+      "file_type": "source_code",
+      "end_line": 553,
+      "start_line": 512,
+      "symbol_name": "get_connection",
+      "symbol_type": "method"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_respect_proxy_env_on_send_session_prepared_request:624-630",
+     "document": "Symbol: TestRequests.test_respect_proxy_env_on_send_session_prepared_request\n    def test_respect_proxy_env_on_send_session_prepared_request(self, httpbin):\n        with override_environ(http_proxy=INVALID_PROXY):\n            with pytest.raises(ProxyError):\n                session = requests.Session()\n                request = requests.Request(\"GET\", httpbin())\n                prepared = session.prepare_request(request)\n                session.send(prepared)",
+     "metadata": {
+      "control_context": "[]",
+      "qualified_name": "TestRequests.test_respect_proxy_env_on_send_session_prepared_request",
+      "parent_symbol": "TestRequests",
+      "symbol_type": "method",
+      "symbol_name": "test_respect_proxy_env_on_send_session_prepared_request",
+      "chunk_strategy": "python_ast",
+      "chunk_type": "method",
+      "start_line": 624,
+      "file_type": "source_code",
+      "file_path": "tests/test_requests.py",
+      "end_line": 630,
+      "language": "python"
+     }
+    },
+    {
+     "chunk_id": "src/requests/sessions.py:Session:395-412",
+     "document": "Symbol: Session\nclass Session(SessionRedirectMixin):\n    \"\"\"A Requests session.\n\n    Provides cookie persistence, connection-pooling, and configuration.\n\n    Basic Usage::\n\n      >>> import requests\n      >>> s = requests.Session()\n      >>> s.get('https://httpbin.org/get')\n      <Response [200]>\n\n    Or as a context manager::\n\n      >>> with requests.Session() as s:\n      ...     s.get('https://httpbin.org/get')\n      <Response [200]>\n    \"\"\"",
+     "metadata": {
+      "chunk_strategy": "python_ast",
+      "symbol_name": "Session",
+      "chunk_type": "class",
+      "language": "python",
+      "file_type": "source_code",
+      "file_path": "src/requests/sessions.py",
+      "symbol_type": "class",
+      "start_line": 395,
+      "end_line": 412,
+      "control_context": "[]",
+      "qualified_name": "Session"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_respect_proxy_env_on_send_self_prepared_request:617-622",
+     "document": "Symbol: TestRequests.test_respect_proxy_env_on_send_self_prepared_request\n    def test_respect_proxy_env_on_send_self_prepared_request(self, httpbin):\n        with override_environ(http_proxy=INVALID_PROXY):\n            with pytest.raises(ProxyError):\n                session = requests.Session()\n                request = requests.Request(\"GET\", httpbin())\n                session.send(request.prepare())",
+     "metadata": {
+      "file_path": "tests/test_requests.py",
+      "control_context": "[]",
+      "symbol_type": "method",
+      "start_line": 617,
+      "symbol_name": "test_respect_proxy_env_on_send_self_prepared_request",
+      "end_line": 622,
+      "chunk_type": "method",
+      "qualified_name": "TestRequests.test_respect_proxy_env_on_send_self_prepared_request",
+      "file_type": "source_code",
+      "chunk_strategy": "python_ast",
+      "language": "python",
+      "parent_symbol": "TestRequests"
+     }
+    },
+    {
+     "chunk_id": "docs/api.rst:129-168:doc0",
+     "document": "Section: Introduction\n\n      import requests\n      r = requests.get('https://api.github.com/events')\n      r.json()   # This *call* raises an exception if JSON decoding fails\n\n* The ``Session`` API has changed. Sessions objects no longer take parameters.\n  ``Session`` is also now capitalized, but it can still be\n  instantiated with a lowercase ``session`` for backwards compatibility.\n\n  ::\n\n      s = requests.Session()    # formerly, session took parameters\n      s.auth = auth\n      s.headers.update(headers)\n      r = s.get('https://httpbin.org/headers')\n\n* All request hooks have been removed except 'response'.\n\n* Authentication helpers have been broken out into separate modules. See\n  requests-oauthlib_ and requests-kerberos_.\n\n.. _requests-oauthlib: https://github.com/requests/requests-oauthlib\n.. _requests-kerberos: https://github.com/requests/requests-kerberos\n\n* The parameter for streaming requests was changed from ``prefetch`` to\n  ``stream`` and the logic was inverted. In addition, ``stream`` is now\n  required for raw response reading.\n\n  ::\n\n      # in 0.x, passing prefetch=False would accomplish the same thing\n      r = requests.get('https://api.github.com/events', stream=True)\n      for chunk in r.iter_content(8192):\n          ...\n\n* The ``config`` parameter to the requests method has been removed. Some of\n  these options are now configured on a ``Session`` such as keep-alive and\n  maximum number of redirects. The verbosity option should be handled by\n  configuring logging.\n",
+     "metadata": {
+      "end_line": 168,
+      "language": "restructuredtext",
+      "file_type": "documentation",
+      "section_title": "Introduction",
+      "chunk_strategy": "document_structure",
+      "file_path": "docs/api.rst",
+      "chunk_type": "documentation",
+      "section_hierarchy": "[]",
+      "start_line": 129
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_respect_proxy_env_on_send_with_redirects:632-639",
+     "document": "Symbol: TestRequests.test_respect_proxy_env_on_send_with_redirects\n    def test_respect_proxy_env_on_send_with_redirects(self, httpbin):\n        with override_environ(http_proxy=INVALID_PROXY):\n            with pytest.raises(ProxyError):\n                session = requests.Session()\n                url = httpbin(\"redirect/1\")\n                print(url)\n                request = requests.Request(\"GET\", url)\n                session.send(request.prepare())",
+     "metadata": {
+      "parent_symbol": "TestRequests",
+      "symbol_name": "test_respect_proxy_env_on_send_with_redirects",
+      "chunk_type": "method",
+      "qualified_name": "TestRequests.test_respect_proxy_env_on_send_with_redirects",
+      "end_line": 639,
+      "start_line": 632,
+      "file_path": "tests/test_requests.py",
+      "symbol_type": "method",
+      "control_context": "[]",
+      "file_type": "source_code",
+      "chunk_strategy": "python_ast",
+      "language": "python"
+     }
+    },
+    {
+     "chunk_id": "src/requests/sessions.py:Session.get:655-671",
+     "document": "Symbol: Session.get\n    def get(\n        self,\n        url: _t.UriType,\n        params: _t.ParamsType = None,\n        **kwargs: Unpack[_t.GetKwargs],\n    ) -> Response:\n        r\"\"\"Sends a GET request. Returns :class:`Response` object.\n\n        :param url: URL for the new :class:`Request` object.\n        :param params: (optional) Dictionary, list of tuples or bytes to send\n            in the query string for the :class:`Request`.\n        :param \\*\\*kwargs: Optional arguments that ``request`` takes.\n        :rtype: requests.Response\n        \"\"\"\n\n        kwargs.setdefault(\"allow_redirects\", True)\n        return self.request(\"GET\", url, params=params, **kwargs)",
+     "metadata": {
+      "chunk_type": "method",
+      "file_type": "source_code",
+      "chunk_strategy": "python_ast",
+      "start_line": 655,
+      "file_path": "src/requests/sessions.py",
+      "control_context": "[]",
+      "language": "python",
+      "parent_symbol": "Session",
+      "symbol_type": "method",
+      "symbol_name": "get",
+      "qualified_name": "Session.get",
+      "end_line": 671
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_prepare_body_position_non_stream:2007-2010",
+     "document": "Symbol: TestRequests.test_prepare_body_position_non_stream\n    def test_prepare_body_position_non_stream(self):\n        data = b\"the data\"\n        prep = requests.Request(\"GET\", \"http://example.com\", data=data).prepare()\n        assert prep._body_position is None",
+     "metadata": {
+      "file_type": "source_code",
+      "end_line": 2010,
+      "start_line": 2007,
+      "language": "python",
+      "chunk_strategy": "python_ast",
+      "file_path": "tests/test_requests.py",
+      "symbol_name": "test_prepare_body_position_non_stream",
+      "chunk_type": "method",
+      "control_context": "[]",
+      "symbol_type": "method",
+      "qualified_name": "TestRequests.test_prepare_body_position_non_stream",
+      "parent_symbol": "TestRequests"
+     }
+    },
+    {
+     "chunk_id": "src/requests/__init__.py:module:6-57",
+     "document": "\"\"\"\nRequests HTTP Library\n~~~~~~~~~~~~~~~~~~~~~\n\nRequests is an HTTP library, written in Python, for human beings.\nBasic GET usage:\n\n   >>> import requests\n   >>> r = requests.get('https://www.python.org')\n   >>> r.status_code\n   200\n   >>> b'Python is a programming language' in r.content\n   True\n\n... or POST:\n\n   >>> payload = dict(key1='value1', key2='value2')\n   >>> r = requests.post('https://httpbin.org/post', data=payload)\n   >>> print(r.text)\n   {\n     ...\n     \"form\": {\n       \"key1\": \"value1\",\n       \"key2\": \"value2\"\n     },\n     ...\n   }\n\nThe other HTTP methods are supported - see `requests.api`. Full documentation\nis at <https://requests.readthedocs.io>.\n\n:copyright: (c) 2017 by Kenneth Reitz.\n:license: Apache 2.0, see LICENSE for more details.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport warnings\n\nimport urllib3\n\nfrom .exceptions import RequestsDependencyWarning\n\ntry:\n    from charset_normalizer import __version__ as charset_normalizer_version\nexcept ImportError:\n    charset_normalizer_version = None\n\ntry:\n    from chardet import __version__ as chardet_version\nexcept ImportError:\n    chardet_version = None",
+     "metadata": {
+      "chunk_type": "module",
+      "file_type": "source_code",
+      "end_line": 57,
+      "start_line": 6,
+      "file_path": "src/requests/__init__.py",
+      "symbol_type": "module",
+      "chunk_strategy": "python_ast",
+      "language": "python",
+      "symbol_name": "__module__"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_unicode_multipart_post_fieldnames:1134-1146",
+     "document": "Symbol: TestRequests.test_unicode_multipart_post_fieldnames\n    def test_unicode_multipart_post_fieldnames(self, httpbin):\n        filename = os.path.splitext(__file__)[0] + \".py\"\n        with open(filename, \"rb\") as f:\n            r = requests.Request(\n                method=\"POST\",\n                url=httpbin(\"post\"),\n                data={b\"stuff\": \"elixr\"},\n                files={\"file\": (\"test_requests.py\", f)},\n            )\n            prep = r.prepare()\n\n        assert b'name=\"stuff\"' in prep.body\n        assert b\"name=\\\"b'stuff'\\\"\" not in prep.body",
+     "metadata": {
+      "file_path": "tests/test_requests.py",
+      "symbol_name": "test_unicode_multipart_post_fieldnames",
+      "chunk_strategy": "python_ast",
+      "chunk_type": "method",
+      "language": "python",
+      "parent_symbol": "TestRequests",
+      "qualified_name": "TestRequests.test_unicode_multipart_post_fieldnames",
+      "file_type": "source_code",
+      "symbol_type": "method",
+      "end_line": 1146,
+      "start_line": 1134,
+      "control_context": "[]"
+     }
+    },
+    {
+     "chunk_id": "docs/user/advanced.rst:129-168:doc0",
+     "document": "Section: Introduction\n\n    from requests import Request, Session\n\n    s = Session()\n\n    req = Request('POST', url, data=data, headers=headers)\n    prepped = req.prepare()\n\n    # do something with prepped.body\n    prepped.body = 'No, I want exactly this as the body.'\n\n    # do something with prepped.headers\n    del prepped.headers['Content-Type']\n\n    resp = s.send(prepped,\n        stream=stream,\n        verify=verify,\n        proxies=proxies,\n        cert=cert,\n        timeout=timeout\n    )\n\n    print(resp.status_code)\n\nSince you are not doing anything special with the ``Request`` object, you\nprepare it immediately and modify the ``PreparedRequest`` object. You then\nsend that with the other parameters you would have sent to ``requests.*`` or\n``Session.*``.\n\nHowever, the above code will lose some of the advantages of having a Requests\n:class:`Session <requests.Session>` object. In particular,\n:class:`Session <requests.Session>`-level state such as cookies will\nnot get applied to your request. To get a\n:class:`PreparedRequest <requests.PreparedRequest>` with that state\napplied, replace the call to :meth:`Request.prepare()\n<requests.Request.prepare>` with a call to\n:meth:`Session.prepare_request() <requests.Session.prepare_request>`, like this::\n\n    from requests import Request, Session\n",
+     "metadata": {
+      "file_path": "docs/user/advanced.rst",
+      "chunk_strategy": "document_structure",
+      "start_line": 129,
+      "file_type": "documentation",
+      "section_title": "Introduction",
+      "section_hierarchy": "[]",
+      "end_line": 168,
+      "language": "restructuredtext",
+      "chunk_type": "documentation"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_prepare_request_with_bytestring_url:1256-1260",
+     "document": "Symbol: TestRequests.test_prepare_request_with_bytestring_url\n    def test_prepare_request_with_bytestring_url(self):\n        req = requests.Request(\"GET\", b\"https://httpbin.org/\")\n        s = requests.Session()\n        prep = s.prepare_request(req)\n        assert prep.url == \"https://httpbin.org/\"",
+     "metadata": {
+      "end_line": 1260,
+      "chunk_type": "method",
+      "file_path": "tests/test_requests.py",
+      "start_line": 1256,
+      "chunk_strategy": "python_ast",
+      "language": "python",
+      "file_type": "source_code",
+      "qualified_name": "TestRequests.test_prepare_request_with_bytestring_url",
+      "symbol_type": "method",
+      "control_context": "[]",
+      "parent_symbol": "TestRequests",
+      "symbol_name": "test_prepare_request_with_bytestring_url"
+     }
+    },
+    {
+     "chunk_id": "src/requests/models.py:Request.prepare:360-375",
+     "document": "Symbol: Request.prepare\n    def prepare(self) -> PreparedRequest:\n        \"\"\"Constructs a :class:`PreparedRequest <PreparedRequest>` for transmission and returns it.\"\"\"\n        p = PreparedRequest()\n        p.prepare(\n            method=self.method,\n            url=self.url,\n            headers=self.headers,\n            files=self.files,\n            data=self.data,\n            json=self.json,\n            params=self.params,\n            auth=self.auth,\n            cookies=self.cookies,\n            hooks=self.hooks,\n        )\n        return p",
+     "metadata": {
+      "end_line": 375,
+      "symbol_type": "method",
+      "control_context": "[]",
+      "qualified_name": "Request.prepare",
+      "chunk_type": "method",
+      "chunk_strategy": "python_ast",
+      "symbol_name": "prepare",
+      "parent_symbol": "Request",
+      "file_type": "source_code",
+      "file_path": "src/requests/models.py",
+      "language": "python",
+      "start_line": 360
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_cookie_persists_via_api:411-415",
+     "document": "Symbol: TestRequests.test_cookie_persists_via_api\n    def test_cookie_persists_via_api(self, httpbin):\n        s = requests.session()\n        r = s.get(httpbin(\"redirect/1\"), cookies={\"foo\": \"bar\"})\n        assert \"foo\" in r.request.headers[\"Cookie\"]\n        assert \"foo\" in r.history[0].request.headers[\"Cookie\"]",
+     "metadata": {
+      "end_line": 415,
+      "symbol_name": "test_cookie_persists_via_api",
+      "chunk_type": "method",
+      "symbol_type": "method",
+      "file_type": "source_code",
+      "file_path": "tests/test_requests.py",
+      "parent_symbol": "TestRequests",
+      "qualified_name": "TestRequests.test_cookie_persists_via_api",
+      "chunk_strategy": "python_ast",
+      "language": "python",
+      "control_context": "[]",
+      "start_line": 411
+     }
+    },
+    {
+     "chunk_id": "docs/user/advanced.rst:161-200:doc0",
+     "document": "Section: Introduction\nnot get applied to your request. To get a\n:class:`PreparedRequest <requests.PreparedRequest>` with that state\napplied, replace the call to :meth:`Request.prepare()\n<requests.Request.prepare>` with a call to\n:meth:`Session.prepare_request() <requests.Session.prepare_request>`, like this::\n\n    from requests import Request, Session\n\n    s = Session()\n    req = Request('GET',  url, data=data, headers=headers)\n\n    prepped = s.prepare_request(req)\n\n    # do something with prepped.body\n    prepped.body = 'Seriously, send exactly these bytes.'\n\n    # do something with prepped.headers\n    prepped.headers['Keep-Dead'] = 'parrot'\n\n    resp = s.send(prepped,\n        stream=stream,\n        verify=verify,\n        proxies=proxies,\n        cert=cert,\n        timeout=timeout\n    )\n\n    print(resp.status_code)\n\nWhen you are using the prepared request flow, keep in mind that it does not take into account the environment.\nThis can cause problems if you are using environment variables to change the behaviour of requests.\nFor example: Self-signed SSL certificates specified in ``REQUESTS_CA_BUNDLE`` will not be taken into account.\nAs a result an ``SSL: CERTIFICATE_VERIFY_FAILED`` is thrown.\nYou can get around this behaviour by explicitly merging the environment settings into your session::\n\n    from requests import Request, Session\n\n    s = Session()\n    req = Request('GET', url)\n",
+     "metadata": {
+      "chunk_type": "documentation",
+      "chunk_strategy": "document_structure",
+      "section_hierarchy": "[]",
+      "file_path": "docs/user/advanced.rst",
+      "file_type": "documentation",
+      "end_line": 200,
+      "start_line": 161,
+      "language": "restructuredtext",
+      "section_title": "Introduction"
+     }
+    },
+    {
+     "chunk_id": "tests/test_requests.py:TestRequests.test_custom_content_type:1178-1188",
+     "document": "Symbol: TestRequests.test_custom_content_type\n    def test_custom_content_type(self, httpbin):\n        with open(__file__, \"rb\") as f1:\n            with open(__file__, \"rb\") as f2:\n                data = {\"stuff\": json.dumps({\"a\": 123})}\n                files = {\n                    \"file1\": (\"test_requests.py\", f1),\n                    \"file2\": (\"test_requests\", f2, \"text/py-content-type\"),\n                }\n                r = requests.post(httpbin(\"post\"), data=data, files=files)\n        assert r.status_code == 200\n        assert b\"text/py-content-type\" in r.request.body",
+     "metadata": {
+      "language": "python",
+      "control_context": "[]",
+      "file_path": "tests/test_requests.py",
+      "file_type": "source_code",
+      "symbol_name": "test_custom_content_type",
+      "parent_symbol": "TestRequests",
+      "chunk_type": "method",
+      "qualified_name": "TestRequests.test_custom_content_type",
+      "chunk_strategy": "python_ast",
+      "symbol_type": "method",
+      "end_line": 1188,
+      "start_line": 1178
+     }
+    }
+   ],
+   "final_assessment": {
+    "is_sufficient": false,
+    "relevance": "partially_relevant",
+    "reason": "The retrieved evidence covers some aspects such as adapter retrieval, session requests, and adapter sending, but lacks direct implementation evidence for `requests.get` calling into `Session.get` or the top-level `requests.api.get` function implementation.",
+    "required_aspects": [
+     {
+      "id": "R1",
+      "aspect": "requests.get call initiation",
+      "description": "Show where requests.get is initially called and how it passes arguments to the session."
+     },
+     {
+      "id": "R2",
+      "aspect": "Request preparation",
+      "description": "Show how the Request object is prepared into a PreparedRequest."
+     },
+     {
+      "id": "R3",
+      "aspect": "Adapter dispatch",
+      "description": "Show how the session selects the appropriate transport adapter for the request URL."
+     },
+     {
+      "id": "R4",
+      "aspect": "Adapter transmission",
+      "description": "Show where the adapter sends or transmits the prepared request."
+     }
+    ],
+    "aspect_assessments": [
+     {
+      "aspect_id": "R1",
+      "aspect": "requests.get call initiation",
+      "coverage": "missing",
+      "supporting_evidence_ranks": [],
+      "explanation": "No evidence shows the definition or implementation of `requests.get` in `requests.api`."
+     },
+     {
+      "aspect_id": "R2",
+      "aspect": "Request preparation",
+      "coverage": "covered",
+      "supporting_evidence_ranks": [
+       11,
+       25
+      ],
+      "explanation": "Evidence shows `Session.request` instantiating a `Request` and calling `prepare_request`, and `Request.prepare` creating a `PreparedRequest`."
+     },
+     {
+      "aspect_id": "R3",
+      "aspect": "Adapter dispatch",
+      "coverage": "covered",
+      "supporting_evidence_ranks": [
+       1
+      ],
+      "explanation": "Evidence shows `Session.get_adapter` iterating through registered adapters to match the URL schema."
+     },
+     {
+      "aspect_id": "R4",
+      "aspect": "Adapter transmission",
+      "coverage": "covered",
+      "supporting_evidence_ranks": [
+       12
+      ],
+      "explanation": "Evidence shows `HTTPAdapter.send` calling `conn.urlopen` to transmit the prepared request."
+     }
+    ],
+    "missing_information": [
+     "Implementation details of requests.get in requests.api showing how it delegates to a session."
+    ],
+    "refined_query": "def get requests.api request"
+   },
+   "retrieval_attempts": [
+    {
+     "attempt": 1,
+     "search_query": "Trace what happens from calling requests.get until the adapter transmits the request.",
+     "retrieved_count": 10,
+     "total_unique_evidence": 10,
+     "llm_assessment": {
+      "is_sufficient": false,
+      "relevance": "partially_relevant",
+      "reason": "The retrieved evidence includes adapter selection and some adapter methods, but completely lacks the implementation for requests.get call initiation, request preparation, and the actual send/transmission logic inside the HTTPAdapter.",
+      "required_aspects": [
+       {
+        "id": "R1",
+        "aspect": "requests.get call initiation",
+        "description": "Show where requests.get is initially called and how it passes arguments to the session."
+       },
+       {
+        "id": "R2",
+        "aspect": "Request preparation",
+        "description": "Show how the Request object is prepared into a PreparedRequest."
+       },
+       {
+        "id": "R3",
+        "aspect": "Adapter dispatch",
+        "description": "Show how the session selects the appropriate transport adapter for the request URL."
+       },
+       {
+        "id": "R4",
+        "aspect": "Adapter transmission",
+        "description": "Show where the adapter sends or transmits the prepared request."
+       }
+      ],
+      "aspect_assessments": [
+       {
+        "aspect_id": "R1",
+        "aspect": "requests.get call initiation",
+        "coverage": "missing",
+        "supporting_evidence_ranks": [],
+        "explanation": "No evidence is provided showing requests.get or how it delegates to a session."
+       },
+       {
+        "aspect_id": "R2",
+        "aspect": "Request preparation",
+        "coverage": "missing",
+        "supporting_evidence_ranks": [],
+        "explanation": "No evidence shows how a Request object is converted into a PreparedRequest."
+       },
+       {
+        "aspect_id": "R3",
+        "aspect": "Adapter dispatch",
+        "coverage": "covered",
+        "supporting_evidence_ranks": [
+         1,
+         2,
+         3,
+         7
+        ],
+        "explanation": "Session.get_adapter is provided, showing how the appropriate adapter is looked up based on URL prefix matching."
+       },
+       {
+        "aspect_id": "R4",
+        "aspect": "Adapter transmission",
+        "coverage": "partially_covered",
+        "supporting_evidence_ranks": [
+         8,
+         10
+        ],
+        "explanation": "Some adapter helper methods are shown, but the actual HTTPAdapter.send method transmitting the request via urllib3 is missing."
+       }
+      ],
+      "missing_information": [
+       "Implementation of requests.get and session request dispatching",
+       "Request preparation logic creating PreparedRequest",
+       "HTTPAdapter.send method implementation"
+      ],
+      "refined_query": "def get requests.py Session.request HTTPAdapter.send"
+     }
+    },
+    {
+     "attempt": 2,
+     "search_query": "def get requests.py Session.request HTTPAdapter.send",
+     "retrieved_count": 10,
+     "total_unique_evidence": 19,
+     "llm_assessment": {
+      "is_sufficient": false,
+      "relevance": "partially_relevant",
+      "reason": "The retrieved evidence covers some parts of the request lifecycle (such as Session.get calling Session.request, request preparation via Session.prepare_request not fully shown in code but implied, adapter selection via Session.get_adapter, and HTTPAdapter.send), but lacks the top-level requests.get function implementation and how it delegates to a default session.",
+      "required_aspects": [
+       {
+        "id": "R1",
+        "aspect": "requests.get call initiation",
+        "description": "Show where requests.get is initially called and how it passes arguments to the session."
+       },
+       {
+        "id": "R2",
+        "aspect": "Request preparation",
+        "description": "Show how the Request object is prepared into a PreparedRequest."
+       },
+       {
+        "id": "R3",
+        "aspect": "Adapter dispatch",
+        "description": "Show how the session selects the appropriate transport adapter for the request URL."
+       },
+       {
+        "id": "R4",
+        "aspect": "Adapter transmission",
+        "description": "Show where the adapter sends or transmits the prepared request."
+       }
+      ],
+      "aspect_assessments": [
+       {
+        "aspect_id": "R1",
+        "aspect": "requests.get call initiation",
+        "coverage": "missing",
+        "supporting_evidence_ranks": [],
+        "explanation": "There is no evidence showing the top-level requests.get function implementation and how it instantiates or uses a default session."
+       },
+       {
+        "aspect_id": "R2",
+        "aspect": "Request preparation",
+        "coverage": "partially_covered",
+        "supporting_evidence_ranks": [
+         11
+        ],
+        "explanation": "Session.request shows the creation of a Request object and calling self.prepare_request(req), but the implementation details of prepare_request itself are not provided."
+       },
+       {
+        "aspect_id": "R3",
+        "aspect": "Adapter dispatch",
+        "coverage": "covered",
+        "supporting_evidence_ranks": [
+         1,
+         12,
+         13
+        ],
+        "explanation": "Session.get_adapter demonstrates how the session loops through adapters to match the URL schema and return the correct adapter."
+       },
+       {
+        "aspect_id": "R4",
+        "aspect": "Adapter transmission",
+        "coverage": "covered",
+        "supporting_evidence_ranks": [
+         12
+        ],
+        "explanation": "HTTPAdapter.send shows how the prepared request is processed and transmitted via urllib3's conn.urlopen."
+       }
+      ],
+      "missing_information": [
+       "The implementation of the top-level requests.get function.",
+       "The implementation of Session.prepare_request and how a Request is converted to a PreparedRequest."
+      ],
+      "refined_query": "def get requests.py api prepare_request"
+     }
+    },
+    {
+     "attempt": 3,
+     "search_query": "def get requests.py api prepare_request",
+     "retrieved_count": 10,
+     "total_unique_evidence": 28,
+     "llm_assessment": {
+      "is_sufficient": false,
+      "relevance": "partially_relevant",
+      "reason": "The retrieved evidence covers some aspects such as adapter retrieval, session requests, and adapter sending, but lacks direct implementation evidence for `requests.get` calling into `Session.get` or the top-level `requests.api.get` function implementation.",
+      "required_aspects": [
+       {
+        "id": "R1",
+        "aspect": "requests.get call initiation",
+        "description": "Show where requests.get is initially called and how it passes arguments to the session."
+       },
+       {
+        "id": "R2",
+        "aspect": "Request preparation",
+        "description": "Show how the Request object is prepared into a PreparedRequest."
+       },
+       {
+        "id": "R3",
+        "aspect": "Adapter dispatch",
+        "description": "Show how the session selects the appropriate transport adapter for the request URL."
+       },
+       {
+        "id": "R4",
+        "aspect": "Adapter transmission",
+        "description": "Show where the adapter sends or transmits the prepared request."
+       }
+      ],
+      "aspect_assessments": [
+       {
+        "aspect_id": "R1",
+        "aspect": "requests.get call initiation",
+        "coverage": "missing",
+        "supporting_evidence_ranks": [],
+        "explanation": "No evidence shows the definition or implementation of `requests.get` in `requests.api`."
+       },
+       {
+        "aspect_id": "R2",
+        "aspect": "Request preparation",
+        "coverage": "covered",
+        "supporting_evidence_ranks": [
+         11,
+         25
+        ],
+        "explanation": "Evidence shows `Session.request` instantiating a `Request` and calling `prepare_request`, and `Request.prepare` creating a `PreparedRequest`."
+       },
+       {
+        "aspect_id": "R3",
+        "aspect": "Adapter dispatch",
+        "coverage": "covered",
+        "supporting_evidence_ranks": [
+         1
+        ],
+        "explanation": "Evidence shows `Session.get_adapter` iterating through registered adapters to match the URL schema."
+       },
+       {
+        "aspect_id": "R4",
+        "aspect": "Adapter transmission",
+        "coverage": "covered",
+        "supporting_evidence_ranks": [
+         12
+        ],
+        "explanation": "Evidence shows `HTTPAdapter.send` calling `conn.urlopen` to transmit the prepared request."
+       }
+      ],
+      "missing_information": [
+       "Implementation details of requests.get in requests.api showing how it delegates to a session."
+      ],
+      "refined_query": "def get requests.api request"
+     }
+    }
+   ],
+   "total_attempts": 3,
+   "is_sufficient": false
+  }
+ }
+}

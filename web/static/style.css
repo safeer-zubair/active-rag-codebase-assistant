@@ -1,0 +1,495 @@
+/* ==================================================================
+   Codebase Assistant: a classic Mac OS look
+   1 Basics   2 Menu bar   3 Desktop   4 Windows   5 Controls
+   6 Question and answer   7 Evidence   8 Dialogs   9 Small screens
+   ================================================================== */
+
+/* ---------- 1. Basics ---------- */
+
+@font-face {
+  font-family: "Jersey 10";
+  src: url("fonts/jersey-10.woff2") format("woff2");
+}
+
+:root {
+  --black: #000;
+  --platinum: #ddd;
+  --light: #fff;
+  --shadow: #999;
+  --dark: #555;
+  --desktop: #6f86b3;
+  --desktop-dot: #677dab;
+  --select: #336;
+  --lavender: #ccf;
+
+  --system: "Jersey 10", Charcoal, sans-serif;          /* titles, menus, buttons */
+  --text: Geneva, Verdana, "DejaVu Sans", sans-serif;   /* reading */
+  --mono: Monaco, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+
+  --raised: inset 1px 1px var(--light), inset -1px -1px var(--shadow);
+  --sunken: inset 1px 1px var(--shadow), inset -1px -1px var(--light);
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  height: 100vh;
+  overflow: hidden;
+  font: 13px/1.5 var(--text);
+  color: var(--black);
+  background: var(--desktop)
+    repeating-conic-gradient(var(--desktop-dot) 0 25%, transparent 0 50%) 0 0 / 4px 4px;
+}
+
+h1, h2, h3, p { margin: 0; }
+h1, h2, h3 { font: 20px/1.2 var(--system); }
+button, input, textarea { font: inherit; color: inherit; }
+button { border: 0; padding: 0; background: none; cursor: default; }
+small { color: var(--dark); font-size: 11px; }
+
+:focus-visible { outline: 2px solid var(--select); outline-offset: 2px; }
+
+
+/* ---------- 2. Menu bar ---------- */
+
+.menu-bar {
+  position: relative;
+  z-index: 1000;
+  display: flex;
+  justify-content: space-between;
+  height: 26px;
+  padding: 0 14px;
+  font: 19px/25px var(--system);
+  background: var(--platinum);
+  border-bottom: 1px solid var(--black);
+  box-shadow: var(--raised);
+}
+
+.menu-bar nav { display: flex; }
+.menu { position: relative; }
+
+.menu summary {
+  height: 25px;
+  padding: 0 11px;
+  list-style: none;
+  cursor: default;
+  user-select: none;
+}
+.menu summary::-webkit-details-marker { display: none; }
+.menu summary img { width: 16px; margin-top: 4px; }
+.menu summary:focus-visible { outline-offset: -3px; }
+
+.menu[open] summary,
+.menu-items button:hover:enabled,
+.menu-items button:focus-visible {
+  color: var(--light);
+  background: var(--select);
+  outline: 0;
+}
+
+.menu-items {
+  position: absolute;
+  top: 25px;
+  left: 0;
+  padding: 3px 0;
+  background: var(--platinum);
+  border: 1px solid var(--black);
+  box-shadow: var(--raised), 2px 2px 0 rgb(0 0 0 / 35%);
+}
+
+.menu-items button {
+  display: block;
+  width: 100%;
+  padding: 0 28px 0 18px;
+  text-align: left;
+  white-space: nowrap;
+}
+.menu-items button:disabled { color: var(--shadow); }
+
+.menu-items hr {
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--shadow);
+  border-bottom: 1px solid var(--light);
+}
+
+
+/* ---------- 3. Desktop ---------- */
+
+.desktop {
+  position: relative;
+  height: calc(100vh - 26px);
+  --room: calc(100vw - 144px);   /* the width left of the icons */
+}
+
+.icons {
+  position: absolute;
+  top: 18px;
+  right: 12px;
+  width: 106px;
+  display: grid;
+  gap: 20px;
+}
+
+.icons button { display: grid; justify-items: center; gap: 3px; }
+.icons img { width: 48px; height: 48px; }
+
+.icons span {
+  max-width: 100%;
+  padding: 0 5px;
+  font: 16px/18px var(--system);
+  overflow-wrap: anywhere;
+  background: var(--platinum);
+}
+
+.icons button:active img { filter: brightness(.6); }
+.icons button:active span,
+.icons button:focus-visible span { color: var(--light); background: var(--select); }
+.icons button:focus-visible { outline: 0; }
+
+
+/* ---------- 4. Windows ---------- */
+
+.window {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  min-width: 260px;
+  min-height: 28px;
+  padding: 0 5px 5px;
+  overflow: hidden;
+  resize: both;
+  background: var(--platinum);
+  border: 1px solid var(--black);
+  box-shadow: var(--raised), 2px 2px 0 rgb(0 0 0 / 35%);
+}
+
+/* Where each window starts. The question window moves aside for the evidence. */
+#ask      { left: calc((var(--room) - 620px) / 2); top: 9vh; width: 620px; max-height: 82vh; }
+#evidence { left: calc(var(--room) * .54 + 28px); top: 18px;
+            width: calc(var(--room) * .46 - 14px); height: calc(100% - 38px); }
+#history  { left: calc(50vw - 230px); top: 90px;  width: 430px; height: 340px; }
+#settings { left: calc(50vw - 130px); top: 150px; width: 340px; }
+
+.has-result #ask {
+  left: 16px;
+  top: 18px;
+  width: calc(var(--room) * .54);
+  height: calc(100% - 38px);
+  max-height: none;
+}
+
+.title-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 25px;
+  padding: 0 3px;
+  cursor: default;
+  user-select: none;
+  touch-action: none;
+}
+
+/* The stripes on both sides of the title. */
+.title-bar::before, .title-bar::after {
+  content: "";
+  flex: 1;
+  height: 12px;
+  background: repeating-linear-gradient(var(--light) 0 1px, #777 1px 2px);
+}
+.title-bar .close { order: -1; }
+.title-bar .shade { order: 1; }
+
+.title-bar h1, .title-bar h2 { font-size: 19px; white-space: nowrap; }
+
+.box {
+  position: relative;
+  width: 13px;
+  height: 13px;
+  background: linear-gradient(135deg, #aaa, #eee);
+  border: 1px solid #333;
+  box-shadow: 1px 1px var(--light), -1px -1px var(--shadow);
+}
+.box:active { background: #777; }
+.box.shade::after {
+  content: "";
+  position: absolute;
+  inset: 4px 0;
+  border: solid #333;
+  border-width: 1px 0;
+}
+
+/* Windows in the background lose their stripes, as they always did. */
+.window:not(.active) .title-bar::before,
+.window:not(.active) .title-bar::after,
+.window:not(.active) .box { visibility: hidden; }
+.window:not(.active) .title-bar { color: #666; }
+
+.window.shaded { height: 28px !important; resize: none; }
+
+.paper, .list, .code {
+  background: var(--light);
+  border: 1px solid var(--black);
+  box-shadow: -1px -1px var(--shadow), 1px 1px var(--light);
+  overflow: auto;
+}
+
+
+/* ---------- 5. Controls ---------- */
+
+.button {
+  min-width: 76px;
+  padding: 0 14px;
+  font: 19px/23px var(--system);
+  background: var(--platinum);
+  border: 1px solid var(--black);
+  border-radius: 4px;
+  box-shadow: inset 1px 1px var(--light), inset -1px -1px var(--shadow),
+              inset -2px -2px #bbb;
+}
+.button.default { outline: 2px solid var(--black); outline-offset: 2px; border-radius: 5px; }
+.button.default:focus-visible { outline-color: var(--select); }
+.button:active:enabled { color: var(--light); background: #666; box-shadow: inset 1px 1px #333; }
+.button:disabled { color: var(--shadow); border-color: var(--shadow); outline-color: var(--shadow); }
+
+.row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.row.end { justify-content: flex-end; }
+
+textarea, input:not([type=range]) {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  background: var(--light);
+  border: 1px solid var(--black);
+  border-radius: 0;
+  box-shadow: -1px -1px var(--shadow), 1px 1px var(--light);
+}
+textarea { resize: none; }
+textarea:focus, input:not([type=range]):focus { outline: 2px solid #99c; outline-offset: 1px; }
+::placeholder { color: #767676; }
+::selection { background: var(--lavender); }
+
+input[type=range] { width: 100%; height: 22px; appearance: none; background: none; }
+input[type=range]::-webkit-slider-runnable-track { height: 6px; background: #bbb; border: 1px solid var(--black); }
+input[type=range]::-moz-range-track { height: 4px; background: #bbb; border: 1px solid var(--black); }
+input[type=range]::-webkit-slider-thumb {
+  appearance: none; width: 14px; height: 20px; margin-top: -8px;
+  background: var(--lavender); border: 1px solid var(--black); box-shadow: var(--raised);
+}
+input[type=range]::-moz-range-thumb {
+  width: 12px; height: 18px; border-radius: 0;
+  background: var(--lavender); border: 1px solid var(--black); box-shadow: var(--raised);
+}
+
+/* Scroll bars */
+::-webkit-scrollbar { width: 16px; height: 16px; }
+::-webkit-scrollbar-track { background: #bbb; box-shadow: inset 1px 1px #888; }
+::-webkit-scrollbar-track:vertical { border-left: 1px solid var(--black); }
+::-webkit-scrollbar-track:horizontal { border-top: 1px solid var(--black); }
+::-webkit-scrollbar-thumb { background: var(--lavender); border: 1px solid var(--black); box-shadow: var(--raised); }
+::-webkit-scrollbar-corner { background: var(--platinum); }
+
+/* Lists: sources, history and repositories */
+.list button {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 3px 9px;
+  text-align: left;
+}
+.list button:nth-child(even) { background: #f3f3f8; }
+.list button:hover { background: var(--lavender); }
+.list button[aria-current=true] { color: var(--light); background: var(--select); }
+.list button:focus-visible { outline-offset: -2px; }
+.list button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list button > span:last-child { flex: none; max-width: 55%; color: var(--dark); font-size: 11px; line-height: 20px; }
+.list button[aria-current=true] span { color: inherit; }
+.list p { padding: 14px; color: var(--dark); }
+
+/* Progress bar: a barber pole until the total is known */
+.bar { height: 14px; margin-top: 6px; background: #bbb; border: 1px solid var(--black); }
+.bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(#ccf, #eef 35%, #66a);
+  border-right: 1px solid var(--black);
+}
+.bar.waiting i {
+  width: 100% !important;
+  border: 0;
+  background: repeating-linear-gradient(-45deg, #66a 0 8px, #ccf 8px 16px) 0 0 / 22.627px 100%;
+  animation: barber-pole .8s linear infinite;
+}
+@keyframes barber-pole { to { background-position-x: 22.627px; } }
+@media (prefers-reduced-motion: reduce) { .bar.waiting i { animation-duration: 6s; } }
+
+
+/* ---------- 6. Question and answer ---------- */
+
+.info-bar {
+  flex: none;
+  padding: 2px 6px 4px;
+  font-size: 11px;
+  text-align: center;
+  color: #333;
+  border-top: 1px solid var(--shadow);
+}
+
+.question { flex: none; padding: 6px 9px 13px; }
+.question label { display: block; margin-bottom: 5px; font: 19px/1.2 var(--system); }
+.question .row { margin-top: 11px; padding-right: 4px; }
+
+#answer { flex: 1; min-height: 0; padding: 16px 20px 22px; }
+#answer > * { max-width: 68ch; }
+#answer h2 { margin-bottom: 8px; }
+
+.examples button {
+  display: block;
+  padding: 4px 0;
+  text-align: left;
+  color: var(--select);
+  text-decoration: underline;
+  text-decoration-color: #99c;
+  text-underline-offset: 3px;
+}
+.examples button:hover { background: var(--lavender); }
+
+.log { margin: 14px 0 0; padding: 0; list-style: none; }
+.log li { padding: 2px 0; color: var(--dark); overflow-wrap: anywhere; }
+.log li:last-child { color: var(--black); }
+
+.asked { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid #bbb; }
+.asked small { display: block; margin-top: 4px; }
+
+.prose { font-size: 13.5px; line-height: 1.65; overflow-wrap: anywhere; }
+.prose > * { margin: 0 0 12px; }
+.prose h1, .prose h2, .prose h3, .prose h4 { margin: 20px 0 6px; font: 20px/1.25 var(--system); }
+.prose ul, .prose ol { padding-left: 24px; }
+.prose li { margin-bottom: 6px; }
+.prose li > p { margin: 0 0 6px; }
+.prose code { padding: 1px 3px; font: .92em var(--mono); background: #ececf4; }
+.prose pre { padding: 10px 12px; overflow: auto; background: #f3f3f8; border: 1px solid #bbb; }
+.prose pre code { padding: 0; background: none; }
+.prose table { border-collapse: collapse; }
+.prose th, .prose td { padding: 4px 8px; border: 1px solid #bbb; text-align: left; }
+
+/* A numbered link from the answer to its source */
+.cite {
+  min-width: 18px;
+  margin: 0 1px;
+  padding: 0 4px;
+  font: 15px/16px var(--system);
+  text-align: center;
+  color: var(--select);
+  background: #e4e4ff;
+  border: 1px solid #88b;
+}
+.cite:hover { color: var(--light); background: var(--select); }
+
+
+/* ---------- 7. Evidence ---------- */
+
+.tabs { flex: none; display: flex; gap: 3px; padding: 5px 8px 0; }
+
+.tabs button {
+  position: relative;
+  top: 1px;
+  padding: 0 13px;
+  font: 18px/24px var(--system);
+  background: #bbb;
+  border: 1px solid var(--black);
+  border-radius: 6px 6px 0 0;
+  box-shadow: inset 1px 1px #ddd;
+}
+.tabs button[aria-pressed=true] {
+  z-index: 1;
+  background: var(--platinum);
+  border-bottom-color: var(--platinum);
+  box-shadow: inset 1px 1px var(--light);
+}
+.tabs button:focus-visible { outline-offset: -4px; }
+
+.tab-page { flex: 1; min-height: 0; border: 1px solid var(--black); }
+#sources { display: flex; flex-direction: column; padding: 8px; box-shadow: inset 1px 1px var(--light); }
+#source-list { flex: 0 1 38%; min-height: 76px; }
+
+.list .number { display: inline-block; min-width: 24px; font: 16px/1 var(--system); }
+
+.code-title { flex: none; padding: 9px 2px 5px; overflow-wrap: anywhere; }
+.code-title b { display: block; font: 19px/1.2 var(--system); }
+.code-title small { font-family: var(--mono); }
+.code { flex: 1; min-height: 60px; margin: 0; padding: 10px 12px; font: 12px/1.55 var(--mono); tab-size: 4; }
+
+#requirements, #steps { padding: 14px 16px; }
+.entry { padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid #ccc; }
+.entry:last-child { border: 0; }
+.entry h3 { margin-bottom: 4px; }
+.entry small { display: block; margin-top: 5px; overflow-wrap: anywhere; }
+
+.badge { float: right; margin-left: 12px; padding: 0 7px; font: 16px/18px var(--system); border: 1px solid; }
+.covered { color: #1b5e2b; background: #dff3e2; }
+.partially_covered { color: #6b4700; background: #fff0c4; }
+.missing { color: #8c1c1c; background: #ffe0dd; }
+
+
+/* ---------- 8. Dialogs and settings ---------- */
+
+dialog {
+  width: min(450px, calc(100vw - 24px));
+  padding: 18px 20px 20px;
+  color: inherit;
+  background: var(--platinum);
+  border: 1px solid var(--black);
+  box-shadow: inset 2px 2px var(--light), inset -2px -2px var(--shadow),
+              0 0 0 3px var(--platinum), 0 0 0 4px var(--black),
+              6px 6px 0 rgb(0 0 0 / 35%);
+}
+dialog::backdrop { background: rgb(0 0 0 / 15%); }
+
+dialog h2 { margin-bottom: 10px; }
+dialog h3 { margin: 14px 0 5px; font-size: 18px; }
+dialog label { display: block; margin-bottom: 4px; }
+dialog form p { margin-top: 8px; font-size: 11px; color: #333; }
+dialog .list { max-height: 118px; }
+dialog .row { margin-top: 22px; }
+.progress { margin-top: 16px; }
+
+.alert { display: flex; gap: 18px; }
+.alert > img { flex: none; width: 48px; height: 48px; }
+.alert > div { min-width: 0; flex: 1; }
+.alert p { overflow-wrap: anywhere; }
+.alert p + p { margin-top: 8px; }
+.alert details { margin-top: 12px; font-size: 11px; }
+.alert pre { max-height: 130px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 var(--mono); }
+
+.settings { padding: 9px 12px 14px; }
+.settings label { font: 19px/1.3 var(--system); }
+.settings p { margin: 2px 0 16px; font-size: 11px; color: #333; }
+.settings p:last-child { margin-bottom: 0; }
+
+
+/* ---------- 9. Small screens: windows stack and the page scrolls ---------- */
+
+@media (max-width: 820px) {
+  body { height: auto; overflow: auto; }
+  .menu-bar { position: sticky; top: 0; }
+  .desktop { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; height: auto; padding: 12px 10px 28px; }
+  .icons { position: static; width: auto; display: flex; justify-content: space-around; gap: 6px; }
+  .icons button { flex: 1; align-content: start; }
+
+  .window, .has-result .window {
+    position: static;
+    width: auto !important;
+    height: auto;
+    max-height: none;
+    min-width: 0;
+    resize: none;
+  }
+  .has-result #ask { height: auto; }
+  #evidence { height: 80vh; }
+  #answer { flex: none; }
+}

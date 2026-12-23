@@ -19,6 +19,9 @@ from collections import Counter
 
 from dotenv import load_dotenv
 
+from src.hybrid_retreival import tokenize_code
+from src.retreival_quality import STOP_WORDS
+
 load_dotenv()
 
 ENABLED = os.getenv("UNSEEN_DEPENDENCY_CHECK", "off").strip().lower() != "off"
@@ -125,10 +128,15 @@ def _lookup(short: str) -> list[str]:
     return matches if 0 < len(matches) <= MAX_AMBIGUOUS_MATCHES else []
 
 
-def find_unseen_calls(evidence: list[dict]) -> list[str]:
+def _words(text: str) -> set[str]:
+    """Words to compare, ignoring a final "s" so that cookies matches cookie."""
+    return {word.rstrip("s") for word in tokenize_code(text) if word not in STOP_WORDS}
+
+
+def find_unseen_calls(evidence: list[dict], question: str = "") -> list[str]:
     """
-    Repository functions that the evidence calls but does not show,
-    most frequently called first.
+    Repository functions and properties that the evidence uses but does not
+    show. Names sharing words with the question come first, then the most used.
     """
     seen = {item.get("symbol") for item in evidence if isinstance(item, dict)}
     counts = Counter()
@@ -145,11 +153,15 @@ def find_unseen_calls(evidence: list[dict]) -> list[str]:
         own_class = owner.rsplit(".", 1)[0] if "." in owner else None
 
         for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-
-            function = node.func
             candidates = []
+
+            # self.text may be a property, which runs code without a call.
+            if isinstance(node, ast.Attribute):
+                if isinstance(node.value, ast.Name) and node.value.id in ("self", "cls"):
+                    own = f"{own_class}.{node.attr}"
+                    candidates = [own] if own in _qualified else []
+
+            function = node.func if isinstance(node, ast.Call) else None
 
             if isinstance(function, ast.Name):
                 # A plain function call; capitalised names are constructors.
@@ -164,8 +176,9 @@ def find_unseen_calls(evidence: list[dict]) -> list[str]:
                     continue  # a constructor call such as requests.Session()
 
                 if isinstance(base, ast.Name) and base.id in ("self", "cls"):
-                    own = f"{own_class}.{name}" if own_class else None
-                    candidates = [own] if own in _qualified else _lookup(name)
+                    # The class's own methods were already found above.
+                    own = f"{own_class}.{name}"
+                    candidates = [] if own in _qualified else _lookup(name)
                 else:
                     # Another object: accept names with at most two homes.
                     matches = _lookup(name)
@@ -175,15 +188,21 @@ def find_unseen_calls(evidence: list[dict]) -> list[str]:
                 if candidate not in seen and not candidate.split(".")[-1].startswith("__"):
                     counts[candidate] += 1
 
-    return [name for name, _ in counts.most_common(MAX_CANDIDATES)]
+    question_words = _words(question)
+    ranked = sorted(
+        counts,
+        key=lambda name: (len(question_words & _words(name)), counts[name]),
+        reverse=True,
+    )
+    return ranked[:MAX_CANDIDATES]
 
 
-def candidate_block(evidence: list[dict]) -> str:
+def candidate_block(evidence: list[dict], question: str = "") -> str:
     """Text appended to the user prompt: the functions the model chooses from."""
     if not ENABLED:
         return ""
 
-    names = find_unseen_calls(evidence)
+    names = find_unseen_calls(evidence, question)
     _offered_in_prompt[:] = names
     listing = "\n".join(f"- {name}" for name in names) or "(none)"
 
@@ -207,7 +226,7 @@ def _resolve(name: str, candidates: list[str]) -> list[str]:
     return short if len(short) == 1 else []
 
 
-def apply_dependency_check(result: dict, evidence: list[dict]):
+def apply_dependency_check(result: dict, evidence: list[dict], question: str = ""):
     """
     Downgrade "covered" aspects whose essential code is not in the evidence.
 
@@ -220,7 +239,7 @@ def apply_dependency_check(result: dict, evidence: list[dict]):
     ):
         return result, {}
 
-    candidates = find_unseen_calls(evidence) if ENABLED else []
+    candidates = find_unseen_calls(evidence, question) if ENABLED else []
     flagged = {}
     proposed = {}
 
