@@ -5,6 +5,11 @@ The functions the active loop calls are wrapped once, and each wrapper reports
 what is happening to whatever is assigned to `listener`.
 """
 
+import time
+
+BUSY_CODES = (500, 502, 503, 504)
+LONGEST_WAIT = 30  # seconds
+
 listener = None  # callable(event, **info), set by the app for each question
 
 
@@ -13,14 +18,47 @@ def emit(event: str, **info) -> None:
         listener(event, **info)
 
 
+def is_temporary(error: Exception) -> bool:
+    """True when Gemini is busy or unreachable, so trying again can help."""
+    status = getattr(error, "status_code", None)
+
+    if status is None:
+        return isinstance(error.__cause__, OSError)  # no reply at all
+
+    return status in BUSY_CODES
+
+
+def keep_trying(function):
+    """Repeat a call to Gemini until it works or fails for a lasting reason."""
+
+    def call(*args, **kwargs):
+        wait, tries = 2, 1
+
+        while True:
+            try:
+                return function(*args, **kwargs)
+            except Exception as error:
+                if not is_temporary(error):
+                    raise  # for example 429, or a wrong API key
+                code = getattr(error, "status_code", None)
+
+            emit("busy", code=code, wait=wait, tries=tries)
+            time.sleep(wait)
+            wait, tries = min(wait * 2, LONGEST_WAIT), tries + 1
+
+    return call
+
+
 def install() -> None:
     import src.active as active
+    import src.llm_client as llm_client
     import src.pipeline as pipeline
 
     if getattr(active, "_progress_tap_installed", False):
         return
 
     active._progress_tap_installed = True
+    llm_client._gemini_generate = keep_trying(llm_client._gemini_generate)
 
     retrieve = active.retrieve_hybrid
     extract = active.extract_required_aspects

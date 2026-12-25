@@ -225,7 +225,8 @@ def explain_error(error: Exception) -> dict:
         advice = "Lower “Chunks per search” in Search Settings and ask again."
 
     elif status == 429 or "rate limit" in text:
-        title = "The model provider’s limit was reached"
+        provider = "Gemini" if kind == "GeminiError" else "model"
+        title = f"The {provider} limit has been reached"
         advice = (
             "Wait a minute and ask again. If it keeps happening, the daily "
             "quota is used up and you need to wait for it to reset."

@@ -129,7 +129,9 @@ async function ask(question) {
       top_k: Number(byId("top-k").value),
       max_retries: Number(byId("retries").value),
     }, (event) => {
-      log.append(make("li", {}, event.text));
+      // Repeated "Gemini is busy" messages replace each other.
+      if (event.busy && log.lastChild?.busy) log.lastChild.remove();
+      log.append(make("li", { busy: event.busy }, event.text));
       log.lastChild.scrollIntoView({ block: "nearest" });
     });
 

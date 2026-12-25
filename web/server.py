@@ -60,23 +60,28 @@ if DEMO:
 
 def stream(work) -> Response:
     """
-    Run work(send) in the background and pass on every event it sends.
+    Run work(send, page_closed) in the background and pass on every event
+    it sends.
     What work returns becomes the "done" event.
     """
     events = queue.Queue()
+    page_closed = threading.Event()
 
     def run():
         with busy:
             try:
-                events.put({"event": "done", **work(events.put)})
+                events.put({"event": "done", **work(events.put, page_closed)})
             except Exception as error:
                 app.logger.exception("The request failed")
                 events.put({"event": "error", **results.explain_error(error)})
         events.put(None)  # nothing more to send
 
     def lines():
-        while (event := events.get()) is not None:
-            yield json.dumps(event) + "\n"
+        try:
+            while (event := events.get()) is not None:
+                yield json.dumps(event) + "\n"
+        finally:
+            page_closed.set()  # finished, or the page was closed or reloaded
 
     threading.Thread(target=run, daemon=True).start()
     return Response(lines(), mimetype="application/x-ndjson")
@@ -101,6 +106,12 @@ def describe(event: str, info: dict) -> str | None:
         return f"Still missing: {missing[0]}"
     if event == "writing":
         return "Writing the answer"
+    if event == "busy":
+        reason = f"is busy (error {info['code']})" if info["code"] else "did not reply"
+        return (
+            f"Gemini {reason}. Trying again in {info['wait']} seconds, "
+            f"retry {info['tries']}"
+        )
     return None
 
 
@@ -140,7 +151,7 @@ def status():
 def open_repository():
     link = request.get_json()["link"]
 
-    def work(send):
+    def work(send, page_closed):
         global current
 
         if DEMO:
@@ -162,7 +173,7 @@ def open_repository():
 def ask():
     data = request.get_json()
 
-    def work(send):
+    def work(send, page_closed):
         if DEMO:
             ask_question = demo.ask_question
         else:
@@ -173,9 +184,11 @@ def ask():
             raise repositories.RepositoryError("Open a repository first.")
 
         def listener(event, **info):
+            if page_closed.is_set():
+                raise RuntimeError("The page was closed, so the question was dropped.")
             text = describe(event, info)
             if text:
-                send({"event": "progress", "text": text})
+                send({"event": "progress", "text": text, "busy": event == "busy"})
 
         started = time.time()
         progress_tap.listener = listener
